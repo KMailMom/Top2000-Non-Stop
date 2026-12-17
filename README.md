@@ -6,6 +6,7 @@
     <img alt="Android" src="https://img.shields.io/badge/Android-Kotlin%20%2B%20Compose-1DB954?style=flat-square" />
     <img alt="PC Web" src="https://img.shields.io/badge/PC%20Web-FastAPI%20%2B%20HTML5-E30613?style=flat-square" />
     <img alt="Speakers" src="https://img.shields.io/badge/Output-Sonos%20%7C%20WiFi%20%7C%20Bluetooth-F9D976?style=flat-square" />
+    <img alt="Built with Gemini Neon" src="https://img.shields.io/badge/Built%20with-Gemini%20Neon-4285F4?style=flat-square" />
   </p>
 </div>
 
@@ -123,3 +124,10 @@ Voor de **PC-browser** of **WiFi-speaker (Spotify Connect)** maak je in ~1 minuu
 - Dit is een onafhankelijk hobbyproject voor persoonlijk gebruik en is op geen enkele manier gelieerd aan of goedgekeurd door NPO Radio 2, STER, Spotify of Sonos.
 - Alle audio-analyse draait **100% lokaal** op je eigen telefoon of pc; er wordt niets doorgestuurd naar externe servers.
 - Persoonlijke configuratie (`config.json`), logs en Android-signeersleutels staan standaard in `.gitignore`.
+
+---
+
+## Contributors
+
+- **[@bovaha](https://github.com/bovaha)** — idee, ontwerp & regie
+- **Gemini Neon** *(Google Antigravity)* — mede-ontwikkelaar (code, audio-detectie, Android- & webinterface)
