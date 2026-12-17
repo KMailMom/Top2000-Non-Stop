@@ -15,6 +15,7 @@ from typing import Any, AsyncGenerator
 import httpx
 import numpy as np
 
+from .chromecast_controller import ChromecastController
 from .config import LOGS_DIR, find_ffmpeg, load_config, save_config
 from .detector import JingleDetector, SAMPLE_RATE
 from .sonos_controller import SonosController
@@ -139,9 +140,12 @@ class RadioStreamManager:
         self.detector = JingleDetector()
         self.audio_buffer = DelayedAudioBuffer(max_seconds=25.0)
         self.sonos = SonosController()
+        self.chromecast = ChromecastController()
         self.top2000 = Top2000History()
         self.sonos_active: bool = False
+        self.chromecast_active: bool = False
         self._sonos_switch_task: asyncio.Task | None = None
+        self._chromecast_switch_task: asyncio.Task | None = None
         self.server_port: int = 8000
         self._oembed_cache: dict[str, str] = {}
         self.radio_now_playing: dict[str, Any] = {
@@ -266,7 +270,13 @@ class RadioStreamManager:
 
     async def stop(self) -> None:
         self._running = False
-        for task in (self._ingest_task, self._broadcast_task, self._sonos_switch_task, self._track_poll_task):
+        for task in (
+            self._ingest_task,
+            self._broadcast_task,
+            self._sonos_switch_task,
+            self._chromecast_switch_task,
+            self._track_poll_task,
+        ):
             if task and not task.done():
                 task.cancel()
                 try:
@@ -276,6 +286,7 @@ class RadioStreamManager:
         self._ingest_task = None
         self._broadcast_task = None
         self._sonos_switch_task = None
+        self._chromecast_switch_task = None
         self._track_poll_task = None
         self.stream_status = "stopped"
         self.audio_buffer.clear()
@@ -498,6 +509,7 @@ class RadioStreamManager:
             "stream_error": self.stream_error,
             "buffered_seconds": round(self.audio_buffer.buffered_seconds(), 1),
             "sonos_active": self.sonos_active,
+            "chromecast_active": self.chromecast_active,
             "intro_score": round(self._get_peak_score(self._peak_intro_window, self._last_intro_score), 3),
             "intro_name": self._last_intro_name,
             "outro_score": round(self._get_peak_score(self._peak_outro_window, self._last_outro_score), 3),
@@ -582,6 +594,81 @@ class RadioStreamManager:
 
         if self.config.get("output_mode") == "sonos" and self.sonos_active:
             self._schedule_sonos_switch(new_mode, fade_start_delay_ms)
+        elif self.config.get("output_mode") == "chromecast" and self.chromecast_active:
+            self._schedule_chromecast_switch(new_mode, fade_start_delay_ms)
+
+    def _schedule_chromecast_switch(self, target_mode: str, fade_start_delay_ms: int) -> None:
+        if self._chromecast_switch_task and not self._chromecast_switch_task.done():
+            self._chromecast_switch_task.cancel()
+
+        async def _run() -> None:
+            try:
+                if fade_start_delay_ms > 0:
+                    await asyncio.sleep(fade_start_delay_ms / 1000.0)
+                if target_mode == "radio":
+                    await self._execute_chromecast_radio()
+                else:
+                    # Stop Radio 2 on Chromecast cleanly; browser handles Spotify Connect transfer
+                    host = str(self.config.get("chromecast_ip", "")).strip()
+                    port = int(self.config.get("chromecast_port", 8009) or 8009)
+                    fade_s = float(self.config.get("crossfade_seconds", 1.5))
+                    if host:
+                        await asyncio.to_thread(self.chromecast.fade_out_and_stop, host, port, fade_s)
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                logger.warning("Chromecast omschakelfout: %s", exc)
+                ev = self._add_event("error", f"Chromecast fout: {exc}")
+                self._broadcast({"type": "event", "event": ev})
+
+        try:
+            loop = self._loop or asyncio.get_running_loop()
+            self._chromecast_switch_task = loop.create_task(_run())
+        except RuntimeError:
+            pass
+
+    async def _execute_chromecast_radio(self) -> dict[str, Any]:
+        host = str(self.config.get("chromecast_ip", "")).strip()
+        port = int(self.config.get("chromecast_port", 8009) or 8009)
+        name = str(self.config.get("chromecast_name", "")).strip() or host
+        if not host:
+            raise ValueError("Kies eerst een Chromecast in Instellingen.")
+        res = await asyncio.to_thread(
+            self.chromecast.play_radio,
+            host,
+            port,
+            self.server_port,
+            bool(self.config.get("sonos_use_delayed_stream", True)),
+            str(self.config.get("stream_url", "https://icecast.omroep.nl/radio2-bb-mp3")),
+            name,
+        )
+        ev = self._add_event("info", f"Chromecast ({res['device']}) speelt Radio 2 ({res['stream_label']})")
+        self._broadcast({"type": "event", "event": ev})
+        return res
+
+    async def start_chromecast_playback(self) -> dict[str, Any]:
+        self.chromecast_active = True
+        try:
+            if self.mode == "radio":
+                return await self._execute_chromecast_radio()
+            return {"ok": True, "mode": self.mode}
+        except Exception:
+            self.chromecast_active = False
+            raise
+
+    async def stop_chromecast_playback(self) -> None:
+        self.chromecast_active = False
+        if self._chromecast_switch_task and not self._chromecast_switch_task.done():
+            self._chromecast_switch_task.cancel()
+        host = str(self.config.get("chromecast_ip", "")).strip()
+        port = int(self.config.get("chromecast_port", 8009) or 8009)
+        if host:
+            try:
+                await asyncio.to_thread(self.chromecast.stop, host, port)
+                ev = self._add_event("info", "Chromecast gestopt")
+                self._broadcast({"type": "event", "event": ev})
+            except Exception as exc:
+                logger.warning("Kon Chromecast niet stoppen: %s", exc)
 
     def _schedule_sonos_switch(self, target_mode: str, fade_start_delay_ms: int) -> None:
         if self._sonos_switch_task and not self._sonos_switch_task.done():
@@ -1043,6 +1130,7 @@ class RadioStreamManager:
                         "stream_error": self.stream_error,
                         "buffered_seconds": round(self.audio_buffer.buffered_seconds(), 1),
                         "sonos_active": self.sonos_active,
+                        "chromecast_active": self.chromecast_active,
                         "intro_score": intro_peak,
                         "intro_name": self._last_intro_name,
                         "outro_score": outro_peak,

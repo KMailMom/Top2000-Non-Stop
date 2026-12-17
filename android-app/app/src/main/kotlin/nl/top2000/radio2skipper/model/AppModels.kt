@@ -7,6 +7,7 @@ enum class OutputMode {
     SONOS,
     PHONE_BLUETOOTH,
     DLNA_SPOTIFY_CONNECT,
+    CHROMECAST,
 }
 
 enum class PlaybackMode {
@@ -61,6 +62,11 @@ data class AppSettings(
     val spotifyConnectDeviceName: String = "",
     val spotifyConnectPlaylistUri: String = DEFAULT_PLAYLIST_URI,
     val spotifyConnectPlaylistName: String = DEFAULT_PLAYLIST_NAME,
+    // Chromecast (Google Cast) settings
+    val chromecastName: String = "",
+    val chromecastIp: String = "",
+    val chromecastPort: Int = 8009,
+    val chromecastModel: String = "",
 ) {
     companion object {
         const val DEFAULT_PLAYLIST_ID = "3nHt0eHClQi5TXfNTMonAu"
@@ -76,6 +82,14 @@ data class DlnaDeviceInfo(
     val ip: String,
     val avTransportUrl: String,
     val renderingControlUrl: String,
+)
+
+data class ChromecastDeviceInfo(
+    val name: String,
+    val model: String,
+    val ip: String,
+    val port: Int = 8009,
+    val uuid: String = "",
 )
 
 data class SpotifyDeviceInfo(
@@ -166,6 +180,9 @@ data class RadioUiState(
     val sonosVolume: Int = 25,
     val dlnaDevices: List<DlnaDeviceInfo> = emptyList(),
     val isScanningDlna: Boolean = false,
+    val chromecastDevices: List<ChromecastDeviceInfo> = emptyList(),
+    val isScanningChromecast: Boolean = false,
+    val chromecastVolume: Int = 50,
     val spotifyLoggedIn: Boolean = false,
     val spotifyUserName: String = "",
     val spotifyDevices: List<SpotifyDeviceInfo> = emptyList(),

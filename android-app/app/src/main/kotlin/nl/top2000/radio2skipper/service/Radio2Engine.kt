@@ -27,8 +27,10 @@ import nl.top2000.radio2skipper.audio.LocalStreamServer
 import nl.top2000.radio2skipper.data.NowPlayingFetcher
 import nl.top2000.radio2skipper.data.SettingsRepository
 import nl.top2000.radio2skipper.data.Top2000HistoryRepository
+import nl.top2000.radio2skipper.cast.ChromecastController
 import nl.top2000.radio2skipper.dlna.DlnaController
 import nl.top2000.radio2skipper.model.AppSettings
+import nl.top2000.radio2skipper.model.ChromecastDeviceInfo
 import nl.top2000.radio2skipper.model.DlnaDeviceInfo
 import nl.top2000.radio2skipper.model.LogEntry
 import nl.top2000.radio2skipper.model.NewsStage
@@ -68,6 +70,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
     private val sonosController = SonosController(appContext)
     private val phoneController = PhoneAudioController(appContext)
     private val dlnaController = DlnaController(appContext)
+    private val chromecastController = ChromecastController(appContext)
     private val spotifyConnect = SpotifyConnectController(appContext)
     @Volatile private var top2000History: Top2000HistoryRepository? = null
 
@@ -235,6 +238,72 @@ class Radio2Engine private constructor(private val appContext: Context) {
         }
     }
 
+    // ---------- Chromecast (Google Cast) actions ----------
+    fun scanChromecastDevices(manualIp: String = "") {
+        scope.launch {
+            _uiState.update { it.copy(isScanningChromecast = true) }
+            val devices = if (manualIp.isNotBlank()) {
+                listOfNotNull(runCatching { chromecastController.probeManualIp(manualIp.trim()) }.getOrNull())
+            } else {
+                runCatching { chromecastController.discoverDevices() }.getOrDefault(emptyList())
+            }
+            var updatedSettings = _uiState.value.settings
+            if (updatedSettings.chromecastIp.isBlank() && devices.isNotEmpty()) {
+                val first = devices.first()
+                updatedSettings = updatedSettings.copy(
+                    chromecastName = first.name,
+                    chromecastIp = first.ip,
+                    chromecastPort = first.port,
+                    chromecastModel = first.model,
+                )
+                settingsRepo.save(updatedSettings)
+            }
+            _uiState.update {
+                it.copy(
+                    isScanningChromecast = false,
+                    chromecastDevices = devices,
+                    settings = updatedSettings,
+                )
+            }
+            if (updatedSettings.chromecastIp.isNotBlank()) {
+                runCatching {
+                    val vol = chromecastController.getVolume(updatedSettings.chromecastIp, updatedSettings.chromecastPort)
+                    _uiState.update { it.copy(chromecastVolume = vol) }
+                }
+            }
+            addLog("info", "${devices.size} Chromecast(s) gevonden op WiFi")
+        }
+    }
+
+    fun selectChromecastDevice(dev: ChromecastDeviceInfo) {
+        updateSettings {
+            it.copy(
+                chromecastName = dev.name,
+                chromecastIp = dev.ip,
+                chromecastPort = dev.port,
+                chromecastModel = dev.model,
+            )
+        }
+        scope.launch {
+            runCatching {
+                val vol = chromecastController.getVolume(dev.ip, dev.port)
+                _uiState.update { it.copy(chromecastVolume = vol) }
+            }
+        }
+        addLog("info", "Chromecast gekozen: ${dev.name} (${dev.ip})")
+    }
+
+    fun setChromecastVolume(volume: Int) {
+        val clamped = volume.coerceIn(0, 100)
+        _uiState.update { it.copy(chromecastVolume = clamped) }
+        val cfg = _uiState.value.settings
+        if (cfg.chromecastIp.isNotBlank()) {
+            scope.launch {
+                runCatching { chromecastController.setVolume(cfg.chromecastIp, cfg.chromecastPort, clamped) }
+            }
+        }
+    }
+
     // ---------- DLNA + Spotify Connect actions ----------
     fun scanDlnaDevices() {
         scope.launch {
@@ -276,10 +345,12 @@ class Radio2Engine private constructor(private val appContext: Context) {
         targetOutput: OutputMode,
         sonosSpeaker: SonosSpeakerInfo? = null,
         dlnaDevice: DlnaDeviceInfo? = null,
+        chromecastDevice: ChromecastDeviceInfo? = null,
     ) {
         val oldState = _uiState.value
         val oldCfg = oldState.settings
         val oldDlna = currentDlnaDevice()
+        val oldCast = currentChromecastDevice()
         val wasRunning = oldState.isRunning
         val curPlaybackMode = oldState.playbackMode
 
@@ -301,6 +372,14 @@ class Radio2Engine private constructor(private val appContext: Context) {
                     dlnaManufacturer = dlnaDevice.manufacturer,
                 )
             }
+            if (chromecastDevice != null) {
+                next = next.copy(
+                    chromecastName = chromecastDevice.name,
+                    chromecastIp = chromecastDevice.ip,
+                    chromecastPort = chromecastDevice.port,
+                    chromecastModel = chromecastDevice.model,
+                )
+            }
             next
         }
 
@@ -308,10 +387,19 @@ class Radio2Engine private constructor(private val appContext: Context) {
             _uiState.update { it.copy(sonosVolume = sonosSpeaker.volume) }
             loadSonosFavorites(sonosSpeaker.ip)
         }
+        if (chromecastDevice != null) {
+            scope.launch {
+                runCatching {
+                    val vol = chromecastController.getVolume(chromecastDevice.ip, chromecastDevice.port)
+                    _uiState.update { it.copy(chromecastVolume = vol) }
+                }
+            }
+        }
 
         val label = when (targetOutput) {
             OutputMode.SONOS -> "Sonos (${sonosSpeaker?.groupLabel ?: _uiState.value.settings.sonosSpeakerName})"
             OutputMode.DLNA_SPOTIFY_CONNECT -> "WiFi-speaker (${dlnaDevice?.name ?: _uiState.value.settings.dlnaDeviceName})"
+            OutputMode.CHROMECAST -> "Chromecast (${chromecastDevice?.name ?: _uiState.value.settings.chromecastName})"
             OutputMode.PHONE_BLUETOOTH -> "Telefoon / Bluetooth"
         }
         addLog("info", "Geluidsoutput gewijzigd naar $label")
@@ -334,6 +422,14 @@ class Radio2Engine private constructor(private val appContext: Context) {
                     runCatching { spotifyConnect.pauseOnDevice(oldCfg.spotifyConnectDeviceId) }
                 }
             }
+            val changedCast = oldCfg.outputMode == OutputMode.CHROMECAST &&
+                (targetOutput != OutputMode.CHROMECAST || (chromecastDevice != null && chromecastDevice.ip != oldCfg.chromecastIp))
+            if (changedCast) {
+                oldCast?.let { runCatching { chromecastController.stop(it.ip, it.port) } }
+                if (oldCfg.spotifyConnectDeviceId.isNotBlank() && spotifyConnect.isLoggedIn()) {
+                    runCatching { spotifyConnect.pauseOnDevice(oldCfg.spotifyConnectDeviceId) }
+                }
+            }
             if (oldCfg.outputMode == OutputMode.PHONE_BLUETOOTH && targetOutput != OutputMode.PHONE_BLUETOOTH) {
                 phoneController.stopAll()
             }
@@ -347,6 +443,10 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 OutputMode.DLNA_SPOTIFY_CONNECT -> {
                     cancelSpotifySleepCheck()
                     executeDlnaSpotifySwitch(curPlaybackMode)
+                }
+                OutputMode.CHROMECAST -> {
+                    cancelSpotifySleepCheck()
+                    executeChromecastSwitch(curPlaybackMode)
                 }
                 OutputMode.PHONE_BLUETOOTH -> {
                     if (curPlaybackMode == PlaybackMode.RADIO) {
@@ -601,6 +701,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
             when (cfg.outputMode) {
                 OutputMode.SONOS -> executeSonosSwitch(PlaybackMode.RADIO)
                 OutputMode.DLNA_SPOTIFY_CONNECT -> executeDlnaSpotifySwitch(PlaybackMode.RADIO)
+                OutputMode.CHROMECAST -> executeChromecastSwitch(PlaybackMode.RADIO)
                 OutputMode.PHONE_BLUETOOTH -> {
                     phoneController.startRadio(localServer.port, cfg.phoneRadioVolume, 1.0f)
                     addLog("info", "NPO Radio 2 gestart op telefoon / Bluetooth")
@@ -628,6 +729,12 @@ class Radio2Engine private constructor(private val appContext: Context) {
                     currentDlnaDevice()?.let { dlnaController.stop(it) }
                     if (cfg.spotifyConnectDeviceId.isNotBlank() && spotifyConnect.isLoggedIn()) {
                         spotifyConnect.pauseOnDevice(cfg.spotifyConnectDeviceId)
+                    }
+                }
+                OutputMode.CHROMECAST -> scope.launch {
+                    currentChromecastDevice()?.let { runCatching { chromecastController.stop(it.ip, it.port) } }
+                    if (cfg.spotifyConnectDeviceId.isNotBlank() && spotifyConnect.isLoggedIn()) {
+                        runCatching { spotifyConnect.pauseOnDevice(cfg.spotifyConnectDeviceId) }
                     }
                 }
                 OutputMode.PHONE_BLUETOOTH -> phoneController.stopAll()
@@ -803,7 +910,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 OutputMode.SONOS -> if (cfg.sonosSpeakerIp.isNotBlank()) {
                     sonosController.nextTrack(cfg.sonosSpeakerIp)
                 }
-                OutputMode.DLNA_SPOTIFY_CONNECT -> if (spotifyConnect.isLoggedIn()) {
+                OutputMode.DLNA_SPOTIFY_CONNECT, OutputMode.CHROMECAST -> if (spotifyConnect.isLoggedIn()) {
                     spotifyConnect.nextTrack(cfg.spotifyConnectDeviceId.ifBlank { null })
                 }
                 OutputMode.PHONE_BLUETOOTH -> {
@@ -828,7 +935,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 OutputMode.SONOS -> if (cfg.sonosSpeakerIp.isNotBlank()) {
                     sonosController.previousTrack(cfg.sonosSpeakerIp)
                 }
-                OutputMode.DLNA_SPOTIFY_CONNECT -> if (spotifyConnect.isLoggedIn()) {
+                OutputMode.DLNA_SPOTIFY_CONNECT, OutputMode.CHROMECAST -> if (spotifyConnect.isLoggedIn()) {
                     spotifyConnect.previousTrack(cfg.spotifyConnectDeviceId.ifBlank { null })
                 }
                 OutputMode.PHONE_BLUETOOTH -> {
@@ -1039,7 +1146,9 @@ class Radio2Engine private constructor(private val appContext: Context) {
         val sinceSwitchSec = (now - lastSwitchAtMs) / 1000f
         // Network speakers (Sonos/DLNA) already buffer internally + take ~1.5s to switch,
         // so trigger them immediately on detection instead of waiting extra artificial delay.
-        val isExternalNetworkSpeaker = cfg.outputMode == OutputMode.SONOS || cfg.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT
+        val isExternalNetworkSpeaker = cfg.outputMode == OutputMode.SONOS ||
+            cfg.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT ||
+            cfg.outputMode == OutputMode.CHROMECAST
 
         if (st.playbackMode == PlaybackMode.RADIO) {
             if (res.introScore >= effectiveIntroThresh && sinceSwitchSec >= 12f) {
@@ -1201,6 +1310,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
             when (cfg.outputMode) {
                 OutputMode.SONOS -> executeSonosSwitch(newMode)
                 OutputMode.DLNA_SPOTIFY_CONNECT -> executeDlnaSpotifySwitch(newMode)
+                OutputMode.CHROMECAST -> executeChromecastSwitch(newMode)
                 OutputMode.PHONE_BLUETOOTH -> {
                     if (newMode == PlaybackMode.RADIO) {
                         cancelSpotifySleepCheck()
@@ -1238,6 +1348,88 @@ class Radio2Engine private constructor(private val appContext: Context) {
                     }
                 }
             }
+        }
+    }
+
+    private fun currentChromecastDevice(): ChromecastDeviceInfo? {
+        val cfg = _uiState.value.settings
+        if (cfg.chromecastIp.isBlank()) return null
+        return ChromecastDeviceInfo(
+            name = cfg.chromecastName.ifBlank { "Chromecast" },
+            model = cfg.chromecastModel.ifBlank { "Chromecast" },
+            ip = cfg.chromecastIp,
+            port = cfg.chromecastPort,
+        )
+    }
+
+    private fun executeChromecastSwitch(targetMode: PlaybackMode) {
+        val cfg = _uiState.value.settings
+        val castDev = currentChromecastDevice()
+        runCatching {
+            if (targetMode == PlaybackMode.RADIO) {
+                if (cfg.spotifyConnectDeviceId.isNotBlank() && spotifyConnect.isLoggedIn()) {
+                    runCatching { spotifyConnect.pauseOnDevice(cfg.spotifyConnectDeviceId) }
+                }
+                if (castDev == null) {
+                    throw IllegalStateException("Kies eerst een Chromecast in Instellingen.")
+                }
+                val label = chromecastController.playRadio(
+                    device = castDev,
+                    localPort = localServer.port,
+                    useDelayedStream = cfg.sonosUseDelayedStream,
+                    directStreamUrl = cfg.streamUrl,
+                )
+                addLog("info", "Chromecast (${castDev.name}) speelt Radio 2 ($label)")
+            } else {
+                if (!spotifyConnect.isLoggedIn()) {
+                    throw IllegalStateException("Log eerst in bij Spotify Connect.")
+                }
+                if (castDev != null) {
+                    runCatching {
+                        chromecastController.fadeOutAndStop(castDev.ip, castDev.port, cfg.crossfadeSeconds)
+                    }
+                }
+
+                // 1. Check whether the Chromecast already shows up in Spotify Connect
+                var devices = runCatching { spotifyConnect.listDevices() }.getOrDefault(emptyList())
+                var targetDev = devices.firstOrNull { it.id == cfg.spotifyConnectDeviceId }
+                    ?: castDev?.let { c ->
+                        devices.firstOrNull { it.name.equals(c.name, ignoreCase = true) }
+                            ?: devices.firstOrNull { it.name.contains(c.name, ignoreCase = true) || c.name.contains(it.name, ignoreCase = true) }
+                    }
+
+                // 2. If Chromecast disappeared from Spotify Connect after Radio 2, try waking Spotify Cast App (CC32E753)
+                if (targetDev == null && castDev != null) {
+                    addLog("info", "Chromecast wakker maken voor Spotify Connect (${castDev.name})...")
+                    val token = spotifyConnect.getAccessTokenForCast()
+                    chromecastController.wakeSpotifyApp(castDev.ip, castDev.port, token)
+                    Thread.sleep(2200L)
+                    devices = runCatching { spotifyConnect.listDevices() }.getOrDefault(emptyList())
+                    targetDev = devices.firstOrNull { it.id == cfg.spotifyConnectDeviceId }
+                        ?: devices.firstOrNull { it.name.equals(castDev.name, ignoreCase = true) }
+                        ?: devices.firstOrNull { it.name.contains(castDev.name, ignoreCase = true) || castDev.name.contains(it.name, ignoreCase = true) }
+                }
+
+                val targetId = targetDev?.id ?: cfg.spotifyConnectDeviceId
+                if (targetId.isBlank()) {
+                    throw IllegalStateException(
+                        "Chromecast '${castDev?.name ?: ""}' is niet zichtbaar in Spotify Connect. " +
+                            "Tip: open 1× Spotify en cast naar deze speaker, of gebruik Google Home → Audio casten met Telefoon/Bluetooth."
+                    )
+                }
+
+                val plInfo = _uiState.value.spotifyPlaylists.firstOrNull { it.uri == cfg.spotifyConnectPlaylistUri }
+                val detail = spotifyConnect.playOnDevice(
+                    deviceId = targetId,
+                    playlistUri = cfg.spotifyConnectPlaylistUri,
+                    trackCount = plInfo?.trackCount ?: 0,
+                    resumeTrack = cfg.resumeTrackEachBreak,
+                )
+                val targetName = targetDev?.name ?: cfg.spotifyConnectDeviceName.ifBlank { castDev?.name ?: "Chromecast" }
+                addLog("info", "Spotify op Chromecast ($targetName) speelt '${cfg.spotifyConnectPlaylistName}' ($detail)")
+            }
+        }.onFailure { err ->
+            addLog("error", "Chromecast / Spotify fout: ${err.message}")
         }
     }
 

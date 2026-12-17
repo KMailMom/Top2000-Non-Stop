@@ -42,11 +42,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "spotify_playlist_name": "Verdwenen uit de Top 2000 (2026)",
     "volume_radio": 0.85,
     "volume_spotify": 0.80,
-    "output_mode": "browser",  # "browser" or "sonos"
+    "output_mode": "browser",  # "browser", "sonos", or "chromecast"
     "sonos_speaker_ip": "",
     "sonos_speaker_name": "",
     "sonos_favorite_title": "Verdwenen uit de Top 2000 (2026)",
     "sonos_use_delayed_stream": True,
+    "chromecast_ip": "",
+    "chromecast_port": 8009,
+    "chromecast_name": "",
+    "chromecast_model": "",
+    "chromecast_spotify_device_id": "",
+    "chromecast_spotify_device_name": "",
 }
 
 

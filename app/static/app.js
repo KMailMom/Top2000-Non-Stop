@@ -57,14 +57,21 @@
     lastSpotifyTrackUri: "",
     lastSpotifyPositionMs: 0,
 
-    // Sonos / Output
-    outputMode: "browser",
+    // Sonos / Chromecast / Output
+    outputMode: "browser", // "browser" | "sonos" | "chromecast"
     sonosActive: false,
     sonosSpeakers: [],
     sonosFavorites: [],
     sonosLanIp: "",
     sonosScannedOnce: false,
     isScanningSonos: false,
+
+    chromecastActive: false,
+    chromecastDevices: [],
+    chromecastVolume: 50,
+    chromecastScannedOnce: false,
+    isScanningChromecast: false,
+    spotifyConnectDevices: [],
 
     // Instellingen B sub-page
     activeOptSub: null, // null | "playlist" | "speaker" | "timing" | "detector" | "logbook"
@@ -176,16 +183,25 @@
     bufferPill: document.getElementById("bufferPill"),
     spotifyPill: document.getElementById("spotifyPill"),
     sonosPill: document.getElementById("sonosPill"),
+    chromecastPill: document.getElementById("chromecastPill"),
 
     spotifyCard: document.getElementById("spotifyCard"),
     sonosCard: document.getElementById("sonosCard"),
     sonosFavoritesCard: document.getElementById("sonosFavoritesCard"),
+    chromecastCard: document.getElementById("chromecastCard"),
     btnScanSonos: document.getElementById("btnScanSonos"),
     sonosSpeakerSelect: document.getElementById("sonosSpeakerSelect"),
     sonosFavoriteSelect: document.getElementById("sonosFavoriteSelect"),
     btnRefreshSonosFavs: document.getElementById("btnRefreshSonosFavs"),
+    btnScanChromecast: document.getElementById("btnScanChromecast"),
+    chromecastDeviceSelect: document.getElementById("chromecastDeviceSelect"),
+    chromecastManualIp: document.getElementById("chromecastManualIp"),
+    btnProbeChromecastIp: document.getElementById("btnProbeChromecastIp"),
+    chromecastSpotifyDevSelect: document.getElementById("chromecastSpotifyDevSelect"),
+    btnRefreshCastSpotifyDevs: document.getElementById("btnRefreshCastSpotifyDevs"),
     btnOptPickBrowser: document.getElementById("btnOptPickBrowser"),
     btnOptPickSonos: document.getElementById("btnOptPickSonos"),
+    btnOptPickChromecast: document.getElementById("btnOptPickChromecast"),
     chkSonosDelayed: document.getElementById("chkSonosDelayed"),
     sonosLanHint: document.getElementById("sonosLanHint"),
 
@@ -261,6 +277,7 @@
     setupStep2: document.getElementById("setupStep2"),
     setupStep3: document.getElementById("setupStep3"),
     setupCardSonos: document.getElementById("setupCardSonos"),
+    setupCardChromecast: document.getElementById("setupCardChromecast"),
     setupCardBrowser: document.getElementById("setupCardBrowser"),
     setupMusicHint: document.getElementById("setupMusicHint"),
     btnSetupOpenMusicConfig: document.getElementById("btnSetupOpenMusicConfig"),
@@ -274,7 +291,9 @@
 
   // ---------- Helpers ----------
   function isActivePlayback() {
-    return state.outputMode === "sonos" ? state.sonosActive : state.listening;
+    if (state.outputMode === "sonos") return state.sonosActive;
+    if (state.outputMode === "chromecast") return state.chromecastActive;
+    return state.listening;
   }
 
   function isRadioMode() {
@@ -615,6 +634,28 @@
       return;
     }
 
+    if (state.outputMode === "chromecast") {
+      const hasCast = Boolean(state.config.chromecast_ip);
+      const loggedIn = hasSpotifyTokens();
+      if (hasCast && loggedIn) {
+        el.spotifyNoticeCard.classList.add("hidden");
+        return;
+      }
+      el.spotifyNoticeCard.classList.remove("hidden");
+      if (!hasCast) {
+        el.spotifyNoticeTitle.textContent = "Kies eerst een Chromecast";
+        el.spotifyNoticeDesc.textContent = "Zoek je Chromecast of Google Nest op Wi-Fi in Instellingen.";
+        el.btnSpotifyNoticeAction.textContent = "Kies Cast →";
+        el.btnSpotifyNoticeAction.dataset.targetSub = "speaker";
+      } else {
+        el.spotifyNoticeTitle.textContent = "Koppel Spotify Connect voor reclame";
+        el.spotifyNoticeDesc.textContent = "Radio 2 speelt direct via Google Cast. Log 1× in met Spotify Premium voor muziek tijdens reclame.";
+        el.btnSpotifyNoticeAction.textContent = "Koppel →";
+        el.btnSpotifyNoticeAction.dataset.targetSub = "playlist";
+      }
+      return;
+    }
+
     // Browser mode
     if (sdkReady) {
       el.spotifyNoticeCard.classList.add("hidden");
@@ -688,6 +729,48 @@
         });
       }
       return;
+    }
+
+    if (state.outputMode === "chromecast") {
+      if (!state.config.chromecast_ip) {
+        showSpotifyModal({
+          title: "Kies eerst een Chromecast",
+          desc: "Selecteer je Chromecast of Google Nest speaker op Wi-Fi voordat je start.",
+          steps: [
+            "Klik hieronder op <strong>Kies Chromecast</strong>.",
+            "Klik op <strong>Zoek Cast</strong> (of vul het IP-adres in) en kies je apparaat.",
+          ],
+          targetSub: "speaker",
+          ctaText: "Kies Chromecast →",
+        });
+        return;
+      }
+      if (!hasSpotifyTokens()) {
+        showSpotifyModal({
+          title: "Koppel eerst Spotify Premium voor Chromecast",
+          desc: "Radio 2 speelt direct via Google Cast, maar voor muziek tijdens reclame op Chromecast is een eenmalige Spotify Connect-login nodig.",
+          steps: [
+            "Open <strong>Instellingen → Spotify-afspeellijst</strong> via de knop hieronder.",
+            "Vul 1× je gratis <strong>Spotify Client ID</strong> in en klik op <strong>Koppel met Spotify Premium</strong>.",
+          ],
+          targetSub: "playlist",
+          ctaText: "Koppel Spotify →",
+        });
+        return;
+      }
+      if (customError) {
+        showSpotifyModal({
+          title: "Chromecast / Spotify melding",
+          desc: customError,
+          steps: [
+            "Open 1× de Spotify-app en cast kort naar deze speaker als hij niet in Spotify Connect verschijnt.",
+            "Werkt een Google Nest speaker niet met Spotify Connect? Gebruik dan <strong>Deze pc (Browser)</strong> + Chrome <strong>Tabblad casten</strong> — dat werkt altijd 100%!",
+          ],
+          targetSub: "speaker",
+          ctaText: "Naar Chromecast-instellingen →",
+        });
+        return;
+      }
     }
 
     if (window.location.hostname === "localhost") {
@@ -1082,7 +1165,26 @@
   }
 
   function executeAudioSwitch(targetMode, fadeDelayMs, crossfadeMs, newTrack) {
-    if (state.outputMode === "sonos" || !state.listening) return;
+    if (state.outputMode === "sonos") return;
+    if (state.outputMode === "chromecast") {
+      if (!state.chromecastActive) return;
+      const toSpotify = targetMode === "commercial" || targetMode === "manual_spotify";
+      const runCast = async () => {
+        if (toSpotify) {
+          await new Promise((r) => setTimeout(r, Math.max(800, crossfadeMs)));
+          const res = await startOrResumeChromecastSpotify(newTrack);
+          if (!res.ok && targetMode === "manual_spotify") {
+            showSpotifyNotReadyModal(res.error || "");
+          }
+        } else {
+          await pauseChromecastSpotify();
+        }
+      };
+      if (fadeDelayMs > 0) setTimeout(runCast, fadeDelayMs);
+      else runCast();
+      return;
+    }
+    if (!state.listening) return;
     cancelPendingFade();
     const toSpotify = targetMode === "commercial" || targetMode === "manual_spotify";
     const run = async () => {
@@ -1170,6 +1272,33 @@
       }
       return;
     }
+    if (state.outputMode === "chromecast") {
+      if (!state.chromecastActive && !state.config.chromecast_ip) {
+        showSpotifyNotReadyModal();
+        return;
+      }
+      el.btnStartStop.disabled = true;
+      try {
+        if (!state.chromecastActive) {
+          await apiPost("/api/chromecast/start");
+          state.chromecastActive = true;
+          if (!isRadioMode()) {
+            const res = await startOrResumeChromecastSpotify(false);
+            if (!res.ok) showSpotifyNotReadyModal(res.error || "");
+          }
+        } else {
+          await pauseChromecastSpotify();
+          await apiPost("/api/chromecast/stop");
+          state.chromecastActive = false;
+        }
+      } catch (err) {
+        showSpotifyNotReadyModal(`Kon Chromecast niet bedienen: ${err.message}`);
+      } finally {
+        el.btnStartStop.disabled = false;
+        renderPlayerHero();
+      }
+      return;
+    }
     if (!state.listening) await startBrowserAudio();
     else await stopBrowserAudio();
     renderPlayerHero();
@@ -1191,6 +1320,9 @@
     if (state.outputMode === "sonos") {
       el.volMain.value = state.sonosVolume;
       el.volMainVal.textContent = `${state.sonosVolume}%`;
+    } else if (state.outputMode === "chromecast") {
+      el.volMain.value = state.chromecastVolume;
+      el.volMainVal.textContent = `${state.chromecastVolume}%`;
     } else if (isRadioMode()) {
       const pct = Math.round(state.radioVolumeTarget * 100);
       el.volMain.value = pct;
@@ -1234,6 +1366,15 @@
       np = state.sonosNowPlaying.title
         ? state.sonosNowPlaying
         : { title: state.config.sonos_favorite_title || "Spotify op Sonos", artist: state.config.sonos_speaker_name || "Nummer ophalen van Sonos...", artwork_url: "", top2000_peak: null };
+    } else if (state.outputMode === "chromecast") {
+      np = state.browserSpotifyNowPlaying.title
+        ? state.browserSpotifyNowPlaying
+        : {
+            title: state.config.spotify_playlist_name || DEFAULT_PLAYLIST_NAME,
+            artist: state.config.chromecast_name ? `Spotify op ${state.config.chromecast_name}` : "Chromecast",
+            artwork_url: "",
+            top2000_peak: null,
+          };
     } else {
       np = state.browserSpotifyNowPlaying.title
         ? state.browserSpotifyNowPlaying
@@ -1283,6 +1424,9 @@
     if (state.outputMode === "sonos") {
       const room = state.config.sonos_speaker_name || "";
       el.connectDeviceName.textContent = room ? `Sonos • ${room}` : "Sonos";
+    } else if (state.outputMode === "chromecast") {
+      const cast = state.config.chromecast_name || "";
+      el.connectDeviceName.textContent = cast ? `Cast • ${cast}` : "Chromecast";
     } else {
       el.connectDeviceName.textContent = "Deze pc (Browser)";
     }
@@ -1519,7 +1663,9 @@
     el.sumSpeakerLabel.textContent =
       state.outputMode === "sonos"
         ? state.config.sonos_speaker_name ? `Sonos • ${state.config.sonos_speaker_name}` : "Sonos"
-        : "Deze pc (Browser)";
+        : state.outputMode === "chromecast"
+          ? state.config.chromecast_name ? `Cast • ${state.config.chromecast_name}` : "Chromecast"
+          : "Deze pc (Browser)";
 
     const mins = Number(state.config.safety_timeout_minutes ?? 8);
     const delay = Number(state.config.delay_seconds ?? 4);
@@ -1545,6 +1691,7 @@
     const s = state.setupStep;
     const isPublicWeb = Boolean(state.config.public_web_mode) || IS_ONLINE_HOST;
     el.setupCardSonos.classList.toggle("hidden", isPublicWeb);
+    el.setupCardChromecast.classList.toggle("hidden", isPublicWeb);
 
     Array.from(el.setupDots.children).forEach((dot, i) => {
       dot.className = i === s ? "s-dot active" : i < s ? "s-dot done" : "s-dot";
@@ -1555,6 +1702,7 @@
     });
 
     el.setupCardSonos.classList.toggle("active", state.outputMode === "sonos");
+    el.setupCardChromecast.classList.toggle("active", state.outputMode === "chromecast");
     el.setupCardBrowser.classList.toggle("active", state.outputMode === "browser");
 
     if (s === 2) {
@@ -1562,6 +1710,10 @@
         el.setupMusicHint.innerHTML =
           "<strong>Spotify-app hoeft niet open te staan.</strong> Zet deze lijst in de Sonos-app 1× bij <em>Sonos Favorieten</em> (geen Client ID nodig) en kies hier je Sonos-kamer.";
         el.btnSetupOpenMusicConfig.textContent = "Sonos-kamer & favoriet kiezen →";
+      } else if (state.outputMode === "chromecast") {
+        el.setupMusicHint.innerHTML =
+          "<strong>Radio 2 via Google Cast, reclame via Spotify Connect.</strong> Kies je Chromecast bij <em>Speaker &amp; koppeling</em> en log 1× in met Spotify Premium.";
+        el.btnSetupOpenMusicConfig.textContent = "Chromecast & Spotify instellen →";
       } else {
         el.setupMusicHint.innerHTML =
           "<strong>Spotify-app hoeft niet open te staan.</strong> De muziek speelt direct in deze browser — log daarvoor 1× in met <em>Spotify Premium</em> (eigen gratis Client ID).";
@@ -1625,6 +1777,34 @@
       } else if (state.isScanningSonos) {
         rows.push(`<div class="match-meta" style="text-align:center;padding:8px 0;">Sonos speakers zoeken op Wi-Fi...</div>`);
       }
+
+      if (state.chromecastDevices.length > 0) {
+        for (const dev of state.chromecastDevices) {
+          const active = state.outputMode === "chromecast" && state.config.chromecast_ip === dev.ip && Number(state.config.chromecast_port || 8009) === Number(dev.port || 8009);
+          rows.push(`
+            <button class="speaker-item ${active ? "active" : ""}" data-kind="chromecast" data-ip="${escapeHtml(dev.ip)}" data-port="${escapeHtml(dev.port || 8009)}" type="button">
+              <span class="speaker-item-icon">${speakerIconSvg}</span>
+              <span class="speaker-item-info">
+                <div class="speaker-item-title">Cast • ${escapeHtml(dev.name)}</div>
+                <div class="speaker-item-sub">${escapeHtml(dev.model || "Chromecast")} (${escapeHtml(dev.ip)})</div>
+              </span>
+              ${active ? `<span class="speaker-active-tag">Actief</span>` : ""}
+            </button>`);
+        }
+      } else if (state.config.chromecast_ip) {
+        const active = state.outputMode === "chromecast";
+        rows.push(`
+          <button class="speaker-item ${active ? "active" : ""}" data-kind="chromecast" data-ip="${escapeHtml(state.config.chromecast_ip)}" data-port="${escapeHtml(state.config.chromecast_port || 8009)}" type="button">
+            <span class="speaker-item-icon">${speakerIconSvg}</span>
+            <span class="speaker-item-info">
+              <div class="speaker-item-title">Cast • ${escapeHtml(state.config.chromecast_name || state.config.chromecast_ip)}</div>
+              <div class="speaker-item-sub">${state.isScanningChromecast ? "Chromecasts zoeken..." : "Opgeslagen Chromecast"}</div>
+            </span>
+            ${active ? `<span class="speaker-active-tag">Actief</span>` : ""}
+          </button>`);
+      } else if (state.isScanningChromecast) {
+        rows.push(`<div class="match-meta" style="text-align:center;padding:8px 0;">Chromecasts zoeken op Wi-Fi...</div>`);
+      }
     }
 
     const browserActive = state.outputMode === "browser";
@@ -1640,11 +1820,11 @@
 
     el.speakerQuickList.innerHTML = rows.join("");
     el.speakerQuickList.querySelectorAll(".speaker-item").forEach((btn) => {
-      btn.addEventListener("click", () => handleQuickSpeakerPick(btn.dataset.kind, btn.dataset.ip || ""));
+      btn.addEventListener("click", () => handleQuickSpeakerPick(btn.dataset.kind, btn.dataset.ip || "", Number(btn.dataset.port || 8009)));
     });
   }
 
-  async function handleQuickSpeakerPick(kind, speakerIp) {
+  async function handleQuickSpeakerPick(kind, speakerIp, speakerPort = 8009) {
     const wasPlaying = isActivePlayback();
     closeSpeakerSheet();
 
@@ -1652,6 +1832,11 @@
       if (state.outputMode === "sonos" && state.sonosActive) {
         await apiPost("/api/sonos/stop").catch(() => {});
         state.sonosActive = false;
+      }
+      if (state.outputMode === "chromecast" && state.chromecastActive) {
+        await pauseChromecastSpotify();
+        await apiPost("/api/chromecast/stop").catch(() => {});
+        state.chromecastActive = false;
       }
       await apiPost("/api/config", { output_mode: "browser" });
       state.config.output_mode = "browser";
@@ -1661,9 +1846,55 @@
       return;
     }
 
+    if (kind === "chromecast") {
+      if (state.listening) await stopBrowserAudio();
+      if (state.sonosActive) {
+        await apiPost("/api/sonos/stop").catch(() => {});
+        state.sonosActive = false;
+      }
+      const dev = state.chromecastDevices.find((d) => d.ip === speakerIp && Number(d.port || 8009) === Number(speakerPort));
+      const prevIp = state.config.chromecast_ip;
+      if (state.chromecastActive && prevIp && prevIp !== speakerIp) {
+        await apiPost("/api/chromecast/stop").catch(() => {});
+        state.chromecastActive = false;
+      }
+      const payload = { output_mode: "chromecast" };
+      if (dev) {
+        payload.chromecast_ip = dev.ip;
+        payload.chromecast_port = Number(dev.port || 8009);
+        payload.chromecast_name = dev.name;
+        payload.chromecast_model = dev.model || "Chromecast";
+        state.chromecastVolume = dev.volume ?? state.chromecastVolume;
+      }
+      await apiPost("/api/config", payload);
+      Object.assign(state.config, payload);
+      if (dev) el.chromecastDeviceSelect.value = `${dev.ip}:${dev.port || 8009}`;
+      applyOutputModeUi("chromecast", false);
+
+      if (wasPlaying && state.config.chromecast_ip) {
+        try {
+          await apiPost("/api/chromecast/start");
+          state.chromecastActive = true;
+          if (!isRadioMode()) {
+            const res = await startOrResumeChromecastSpotify(false);
+            if (!res.ok) showSpotifyNotReadyModal(res.error || "");
+          }
+        } catch (err) {
+          showSpotifyNotReadyModal(`Kon Chromecast niet starten: ${err.message}`);
+        }
+      }
+      renderPlayerHero();
+      return;
+    }
+
     const spk = state.sonosSpeakers.find((s) => s.ip === speakerIp);
     const prevIp = state.config.sonos_speaker_ip;
     if (state.listening) await stopBrowserAudio();
+    if (state.chromecastActive) {
+      await pauseChromecastSpotify();
+      await apiPost("/api/chromecast/stop").catch(() => {});
+      state.chromecastActive = false;
+    }
     if (state.sonosActive && prevIp && prevIp !== speakerIp) {
       await apiPost("/api/sonos/stop").catch(() => {});
       state.sonosActive = false;
@@ -1699,6 +1930,7 @@
     el.speakerSheetBackdrop.classList.remove("hidden");
     const isPublicWeb = Boolean(state.config.public_web_mode) || IS_ONLINE_HOST;
     if (!isPublicWeb && !state.sonosScannedOnce) discoverSonosSpeakers();
+    if (!isPublicWeb && !state.chromecastScannedOnce) discoverChromecastDevices();
   }
 
   function closeSpeakerSheet() {
@@ -1715,6 +1947,12 @@
         const res = await apiPost("/api/sonos/next", { speaker_ip: ip });
         if (res.now_playing) { state.sonosNowPlaying = res.now_playing; renderPlayerHero(); }
       } catch (_) {}
+    } else if (state.outputMode === "chromecast") {
+      try {
+        const q = state.config.chromecast_spotify_device_id ? `?device_id=${encodeURIComponent(state.config.chromecast_spotify_device_id)}` : "";
+        await spotifyApi(`/me/player/next${q}`, { method: "POST" });
+        setTimeout(pollSpotifyConnectNowPlaying, 700);
+      } catch (_) {}
     } else if (state.spotifyPlayer) {
       try { await state.spotifyPlayer.nextTrack(); } catch (_) {}
     }
@@ -1729,9 +1967,202 @@
         const res = await apiPost("/api/sonos/previous", { speaker_ip: ip });
         if (res.now_playing) { state.sonosNowPlaying = res.now_playing; renderPlayerHero(); }
       } catch (_) {}
+    } else if (state.outputMode === "chromecast") {
+      try {
+        const q = state.config.chromecast_spotify_device_id ? `?device_id=${encodeURIComponent(state.config.chromecast_spotify_device_id)}` : "";
+        await spotifyApi(`/me/player/previous${q}`, { method: "POST" });
+        setTimeout(pollSpotifyConnectNowPlaying, 700);
+      } catch (_) {}
     } else if (state.spotifyPlayer) {
       try { await state.spotifyPlayer.previousTrack(); } catch (_) {}
     }
+  }
+
+  // ---------- Chromecast Discovery & Spotify Connect Helpers ----------
+  async function discoverChromecastDevices(manualIp = "") {
+    state.chromecastScannedOnce = true;
+    state.isScanningChromecast = true;
+    el.btnScanChromecast.textContent = "Zoeken...";
+    el.btnScanChromecast.disabled = true;
+    renderQuickSpeakerSheet();
+
+    try {
+      const url = manualIp ? `/api/chromecast/discover?manual_ip=${encodeURIComponent(manualIp)}` : "/api/chromecast/discover";
+      const resp = await fetch(url);
+      const data = await resp.json();
+      const found = data.devices || [];
+      if (manualIp && found.length) {
+        const existing = state.chromecastDevices.filter((d) => !(d.ip === found[0].ip && Number(d.port) === Number(found[0].port)));
+        state.chromecastDevices = [...existing, ...found];
+      } else if (!manualIp) {
+        state.chromecastDevices = found;
+      }
+
+      el.chromecastDeviceSelect.innerHTML = "";
+      if (!state.chromecastDevices.length) {
+        el.chromecastDeviceSelect.innerHTML = `<option value="">-- Geen Chromecasts gevonden op Wi-Fi --</option>`;
+        return;
+      }
+
+      el.chromecastDeviceSelect.innerHTML = `<option value="">-- Kies een Chromecast / Google Nest --</option>`;
+      for (const dev of state.chromecastDevices) {
+        const opt = document.createElement("option");
+        opt.value = `${dev.ip}:${dev.port || 8009}`;
+        opt.textContent = `${dev.name} (${dev.model || "Chromecast"} • ${dev.ip})`;
+        el.chromecastDeviceSelect.appendChild(opt);
+      }
+
+      const savedKey = state.config.chromecast_ip ? `${state.config.chromecast_ip}:${state.config.chromecast_port || 8009}` : "";
+      const match =
+        state.chromecastDevices.find((d) => `${d.ip}:${d.port || 8009}` === savedKey) ||
+        (manualIp ? found[0] : null) ||
+        state.chromecastDevices[0];
+      if (match) {
+        el.chromecastDeviceSelect.value = `${match.ip}:${match.port || 8009}`;
+        state.chromecastVolume = match.volume ?? 50;
+        if (!savedKey || manualIp) {
+          const payload = {
+            chromecast_ip: match.ip,
+            chromecast_port: Number(match.port || 8009),
+            chromecast_name: match.name,
+            chromecast_model: match.model || "Chromecast",
+          };
+          await apiPost("/api/config", payload);
+          Object.assign(state.config, payload);
+          applyOutputModeUi(state.outputMode, false);
+        }
+      }
+      if (hasSpotifyTokens()) refreshSpotifyConnectDevices();
+    } catch (_) {
+    } finally {
+      state.isScanningChromecast = false;
+      el.btnScanChromecast.textContent = "🔍 Zoek Cast";
+      el.btnScanChromecast.disabled = false;
+      renderQuickSpeakerSheet();
+      renderPlayerHero();
+    }
+  }
+
+  async function refreshSpotifyConnectDevices() {
+    if (!hasSpotifyTokens()) return [];
+    try {
+      const data = await spotifyApi("/me/player/devices");
+      const devs = (data && data.devices) || [];
+      state.spotifyConnectDevices = devs;
+      el.chromecastSpotifyDevSelect.innerHTML = `<option value="">-- Automatisch op naam matchen --</option>`;
+      for (const d of devs) {
+        const opt = document.createElement("option");
+        opt.value = d.id;
+        opt.textContent = `${d.name} (${d.type})${d.is_active ? " • actief" : ""}`;
+        el.chromecastSpotifyDevSelect.appendChild(opt);
+      }
+      if (state.config.chromecast_spotify_device_id) {
+        el.chromecastSpotifyDevSelect.value = state.config.chromecast_spotify_device_id;
+      }
+      return devs;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function matchCastSpotifyDevice(devices) {
+    const savedId = state.config.chromecast_spotify_device_id;
+    const castName = (state.config.chromecast_name || "").trim().toLowerCase();
+    return (
+      devices.find((d) => savedId && d.id === savedId) ||
+      (castName && devices.find((d) => (d.name || "").trim().toLowerCase() === castName)) ||
+      (castName && devices.find((d) => (d.name || "").toLowerCase().includes(castName) || castName.includes((d.name || "").toLowerCase()))) ||
+      null
+    );
+  }
+
+  async function pollSpotifyConnectNowPlaying() {
+    if (!hasSpotifyTokens() || isRadioMode() || state.outputMode !== "chromecast") return;
+    try {
+      const data = await spotifyApi("/me/player/currently-playing");
+      const item = data?.item;
+      if (!item) return;
+      const title = item.name || "";
+      const artist = (item.artists || []).map((a) => a.name).join(", ");
+      const img = upgradeSpotifyArt(item.album?.images?.[0]?.url || "");
+      if (item.uri) state.lastSpotifyTrackUri = item.uri;
+      if (typeof data.progress_ms === "number") state.lastSpotifyPositionMs = data.progress_ms;
+      const changed = title !== state.browserSpotifyNowPlaying.title || artist !== state.browserSpotifyNowPlaying.artist;
+      state.browserSpotifyNowPlaying = { ...state.browserSpotifyNowPlaying, title, artist, artwork_url: img };
+      renderPlayerHero();
+      if (changed && title) {
+        const r = await fetch(`/api/top2000/lookup?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}`);
+        if (r.ok) {
+          const d = await r.json();
+          state.browserSpotifyNowPlaying.top2000_peak = d.peak || null;
+          renderPlayerHero();
+        }
+      }
+    } catch (_) {}
+  }
+
+  async function startOrResumeChromecastSpotify(newTrack = true) {
+    const token = await getValidAccessToken();
+    if (!token) {
+      return { ok: false, error: "Log eerst eenmalig in bij Spotify Premium in Instellingen." };
+    }
+    const host = state.config.chromecast_ip;
+    const port = Number(state.config.chromecast_port || 8009);
+    const playlistUri = el.playlistSelect.value || state.config.spotify_playlist_uri || DEFAULT_PLAYLIST_URI;
+
+    let devices = await refreshSpotifyConnectDevices();
+    let target = matchCastSpotifyDevice(devices);
+
+    if (!target && host) {
+      await apiPost("/api/chromecast/wake-spotify", { host, port, access_token: token }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 2200));
+      devices = await refreshSpotifyConnectDevices();
+      target = matchCastSpotifyDevice(devices);
+    }
+
+    const deviceId = target?.id || state.config.chromecast_spotify_device_id;
+    if (!deviceId) {
+      return {
+        ok: false,
+        error: `Chromecast '${state.config.chromecast_name || host}' werd niet gevonden in Spotify Connect.`,
+      };
+    }
+
+    try {
+      const devIdEnc = encodeURIComponent(deviceId);
+      const canResume = !newTrack && state.lastSpotifyTrackUri && state.spotifyStartedPlaylistUri === playlistUri;
+      const body = canResume
+        ? { context_uri: playlistUri, offset: { uri: state.lastSpotifyTrackUri }, position_ms: state.lastSpotifyPositionMs || 0 }
+        : { context_uri: playlistUri };
+
+      await spotifyApi(`/me/player/play?device_id=${devIdEnc}`, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+      state.spotifyStartedPlaylistUri = playlistUri;
+      try {
+        await new Promise((r) => setTimeout(r, 300));
+        await spotifyApi(`/me/player/shuffle?state=true&device_id=${devIdEnc}`, { method: "PUT" });
+      } catch (_) {}
+      setTimeout(pollSpotifyConnectNowPlaying, 900);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatSpotifyPlayError(err) };
+    }
+  }
+
+  async function pauseChromecastSpotify() {
+    if (!hasSpotifyTokens()) return;
+    try {
+      const cur = await spotifyApi("/me/player/currently-playing").catch(() => null);
+      if (cur?.item?.uri) {
+        state.lastSpotifyTrackUri = cur.item.uri;
+        state.lastSpotifyPositionMs = cur.progress_ms || 0;
+      }
+      const devId = state.config.chromecast_spotify_device_id;
+      const q = devId ? `?device_id=${encodeURIComponent(devId)}` : "";
+      await spotifyApi(`/me/player/pause${q}`, { method: "PUT" }).catch(() => {});
+    } catch (_) {}
   }
 
   // ---------- Telemetry & Config UI ----------
@@ -1805,23 +2236,33 @@
     const isPublicWeb = Boolean(cfg.public_web_mode) || IS_ONLINE_HOST;
     el.sonosCard.classList.toggle("hidden", isPublicWeb);
     el.sonosFavoritesCard.classList.toggle("hidden", isPublicWeb);
+    el.chromecastCard.classList.toggle("hidden", isPublicWeb);
     el.btnOptPickSonos.classList.toggle("hidden", isPublicWeb);
+    el.btnOptPickChromecast.classList.toggle("hidden", isPublicWeb);
     applyOutputModeUi(isPublicWeb ? "browser" : cfg.output_mode || "browser", false);
     updateSettingsSummaries();
     renderSpotifyReadinessUi();
   }
 
   function applyOutputModeUi(mode, autoScan = true) {
-    state.outputMode = mode === "sonos" ? "sonos" : "browser";
+    state.outputMode = mode === "sonos" ? "sonos" : mode === "chromecast" ? "chromecast" : "browser";
     const isSonos = state.outputMode === "sonos";
+    const isCast = state.outputMode === "chromecast";
     el.spotifyPill.classList.toggle("hidden", isSonos);
     el.sonosPill.classList.toggle("hidden", !isSonos);
+    el.chromecastPill.classList.toggle("hidden", !isCast);
 
     if (isSonos) {
       const spkName = state.config.sonos_speaker_name || "niet gekozen";
       el.sonosPill.textContent = `Sonos: ${spkName}`;
       el.sonosPill.className = `pill ${state.config.sonos_speaker_ip ? "pill-live" : "pill-warn"}`;
       if (autoScan && !state.sonosScannedOnce) discoverSonosSpeakers();
+    }
+    if (isCast) {
+      const castName = state.config.chromecast_name || "niet gekozen";
+      el.chromecastPill.textContent = `Cast: ${castName}`;
+      el.chromecastPill.className = `pill ${state.config.chromecast_ip ? "pill-live" : "pill-warn"}`;
+      if (autoScan && !state.chromecastScannedOnce) discoverChromecastDevices();
     }
     updateSettingsSummaries();
     renderSpotifyReadinessUi();
@@ -2017,6 +2458,7 @@
       const msg = JSON.parse(event.data);
       if (msg.type === "state") {
         state.sonosActive = Boolean(msg.sonos_active);
+        state.chromecastActive = Boolean(msg.chromecast_active);
         if (msg.radio_now_playing) state.radioNowPlaying = msg.radio_now_playing;
         if (msg.sonos_now_playing) state.sonosNowPlaying = msg.sonos_now_playing;
         updateConfigUi(msg.config);
@@ -2029,6 +2471,7 @@
         state.history = msg.history || [];
         drawScoreChart();
         if (state.outputMode === "sonos" && !state.sonosScannedOnce) discoverSonosSpeakers();
+        if (state.outputMode === "chromecast" && !state.chromecastScannedOnce) discoverChromecastDevices();
       } else if (msg.type === "now_playing") {
         if (msg.radio_now_playing) state.radioNowPlaying = msg.radio_now_playing;
         if (msg.sonos_now_playing) state.sonosNowPlaying = msg.sonos_now_playing;
@@ -2036,6 +2479,7 @@
         if (!el.top2000Overlay.classList.contains("hidden")) renderTop2000List();
       } else if (msg.type === "tick") {
         if (typeof msg.sonos_active === "boolean" && msg.sonos_active !== state.sonosActive) state.sonosActive = msg.sonos_active;
+        if (typeof msg.chromecast_active === "boolean" && msg.chromecast_active !== state.chromecastActive) state.chromecastActive = msg.chromecast_active;
         updateModeUi(msg.mode, msg.news_stage);
         updateStreamPills(msg.stream_status, msg.buffered_seconds);
         updateScoresUi(msg.intro_score, msg.intro_name, msg.outro_score, msg.outro_name, msg.audio_level);
@@ -2073,6 +2517,9 @@
         return;
       }
     } else if (state.outputMode === "sonos" && (!state.config.sonos_speaker_ip || !state.config.sonos_favorite_title)) {
+      showSpotifyNotReadyModal();
+      return;
+    } else if (state.outputMode === "chromecast" && (!state.config.chromecast_ip || !hasSpotifyTokens())) {
       showSpotifyNotReadyModal();
       return;
     }
@@ -2131,6 +2578,8 @@
     el.volMainVal.textContent = `${pct}%`;
     if (state.outputMode === "sonos") {
       state.sonosVolume = pct;
+    } else if (state.outputMode === "chromecast") {
+      state.chromecastVolume = pct;
     } else if (isRadioMode()) {
       state.radioVolumeTarget = pct / 100;
       el.volRadio.value = pct;
@@ -2148,6 +2597,10 @@
     if (state.outputMode === "sonos") {
       const ip = state.config.sonos_speaker_ip;
       if (ip) await apiPost("/api/sonos/volume", { speaker_ip: ip, volume: pct }).catch(() => {});
+    } else if (state.outputMode === "chromecast") {
+      const host = state.config.chromecast_ip;
+      const port = Number(state.config.chromecast_port || 8009);
+      if (host) await apiPost("/api/chromecast/volume", { host, port, volume: pct }).catch(() => {});
     } else if (isRadioMode()) {
       await apiPost("/api/config", { volume_radio: state.radioVolumeTarget });
     } else {
@@ -2158,7 +2611,10 @@
   // Speaker Sheet & Instellingen B
   el.btnOpenSpeakers.addEventListener("click", openSpeakerSheet);
   el.speakerSheetBackdrop.addEventListener("click", (e) => { if (e.target === el.speakerSheetBackdrop) closeSpeakerSheet(); });
-  el.btnQuickScanSpeakers.addEventListener("click", discoverSonosSpeakers);
+  el.btnQuickScanSpeakers.addEventListener("click", () => {
+    discoverSonosSpeakers();
+    discoverChromecastDevices();
+  });
   el.btnSheetOpenOptions.addEventListener("click", () => { closeSpeakerSheet(); openOptionsOverlay(null); });
 
   el.btnOpenOptions.addEventListener("click", () => openOptionsOverlay(null));
@@ -2172,6 +2628,8 @@
     showOptionsSubPage("speaker");
     const isPublicWeb = Boolean(state.config.public_web_mode) || IS_ONLINE_HOST;
     if (!isPublicWeb && !state.sonosScannedOnce) discoverSonosSpeakers();
+    if (!isPublicWeb && !state.chromecastScannedOnce) discoverChromecastDevices();
+    if (hasSpotifyTokens()) refreshSpotifyConnectDevices();
   });
   el.navOptTiming.addEventListener("click", () => showOptionsSubPage("timing"));
   el.navOptDetector.addEventListener("click", () => showOptionsSubPage("detector"));
@@ -2180,6 +2638,43 @@
 
   el.btnOptPickBrowser.addEventListener("click", () => handleQuickSpeakerPick("browser", ""));
   el.btnOptPickSonos.addEventListener("click", () => handleQuickSpeakerPick("sonos", state.config.sonos_speaker_ip || ""));
+  el.btnOptPickChromecast.addEventListener("click", () =>
+    handleQuickSpeakerPick("chromecast", state.config.chromecast_ip || "", Number(state.config.chromecast_port || 8009))
+  );
+
+  el.btnScanChromecast.addEventListener("click", () => discoverChromecastDevices(""));
+  el.btnProbeChromecastIp.addEventListener("click", () => {
+    const ip = (el.chromecastManualIp.value || "").trim();
+    if (ip) discoverChromecastDevices(ip);
+  });
+  el.chromecastDeviceSelect.addEventListener("change", async () => {
+    const val = el.chromecastDeviceSelect.value;
+    if (!val) return;
+    const [ip, portStr] = val.split(":");
+    const port = Number(portStr || 8009);
+    const dev = state.chromecastDevices.find((d) => d.ip === ip && Number(d.port || 8009) === port);
+    const payload = {
+      chromecast_ip: ip,
+      chromecast_port: port,
+      chromecast_name: dev ? dev.name : ip,
+      chromecast_model: dev ? dev.model || "Chromecast" : "Chromecast",
+    };
+    await apiPost("/api/config", payload);
+    Object.assign(state.config, payload);
+    if (dev) state.chromecastVolume = dev.volume ?? state.chromecastVolume;
+    applyOutputModeUi(state.outputMode, false);
+  });
+  el.btnRefreshCastSpotifyDevs.addEventListener("click", refreshSpotifyConnectDevices);
+  el.chromecastSpotifyDevSelect.addEventListener("change", async () => {
+    const id = el.chromecastSpotifyDevSelect.value;
+    const dev = state.spotifyConnectDevices.find((d) => d.id === id);
+    const payload = {
+      chromecast_spotify_device_id: id,
+      chromecast_spotify_device_name: dev ? dev.name : "",
+    };
+    await apiPost("/api/config", payload);
+    Object.assign(state.config, payload);
+  });
 
   // Setup C listeners
   el.btnSetupSkip.addEventListener("click", finishSetupOverlay);
@@ -2194,6 +2689,12 @@
     applyOutputModeUi("sonos", true);
     renderSetupStep();
   });
+  el.setupCardChromecast.addEventListener("click", async () => {
+    await apiPost("/api/config", { output_mode: "chromecast" });
+    state.config.output_mode = "chromecast";
+    applyOutputModeUi("chromecast", true);
+    renderSetupStep();
+  });
   el.setupCardBrowser.addEventListener("click", async () => {
     await apiPost("/api/config", { output_mode: "browser" });
     state.config.output_mode = "browser";
@@ -2202,7 +2703,7 @@
   });
   el.btnSetupOpenMusicConfig.addEventListener("click", () => {
     finishSetupOverlay();
-    openOptionsOverlay(state.outputMode === "sonos" ? "speaker" : "playlist");
+    openOptionsOverlay(state.outputMode === "sonos" || state.outputMode === "chromecast" ? "speaker" : "playlist");
   });
   el.setupChkSkipNews.addEventListener("change", () => {
     el.chkSkipNews.checked = el.setupChkSkipNews.checked;

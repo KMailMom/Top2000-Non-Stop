@@ -212,12 +212,12 @@ private fun PlayerHomeScreen(
         } else {
             val fallbackTitle = when (uiState.settings.outputMode) {
                 OutputMode.SONOS -> uiState.settings.sonosFavoriteTitle
-                OutputMode.DLNA_SPOTIFY_CONNECT -> uiState.settings.spotifyConnectPlaylistName
+                OutputMode.DLNA_SPOTIFY_CONNECT, OutputMode.CHROMECAST -> uiState.settings.spotifyConnectPlaylistName
                 OutputMode.PHONE_BLUETOOTH -> uiState.settings.phoneSpotifyPlaylistName
             }.ifBlank { "Jouw Spotify-muziek" }
             val fallbackArtist = when (uiState.settings.outputMode) {
                 OutputMode.SONOS -> "Nummer ophalen van Sonos..."
-                OutputMode.DLNA_SPOTIFY_CONNECT -> "Nummer ophalen van Spotify..."
+                OutputMode.DLNA_SPOTIFY_CONNECT, OutputMode.CHROMECAST -> "Nummer ophalen van Spotify..."
                 OutputMode.PHONE_BLUETOOTH -> "Speelt via Spotify-app"
             }
             NowPlayingInfo(
@@ -628,6 +628,11 @@ private fun PlayerHomeScreen(
                     "${uiState.spotifyConnectVolume}%",
                     { v: Float -> engine.setSpotifyConnectVolume((v * 100f).roundToInt()) },
                 )
+                OutputMode.CHROMECAST -> Triple(
+                    uiState.chromecastVolume / 100f,
+                    "${uiState.chromecastVolume}%",
+                    { v: Float -> engine.setChromecastVolume((v * 100f).roundToInt()) },
+                )
                 OutputMode.PHONE_BLUETOOTH -> Triple(
                     uiState.settings.phoneRadioVolume,
                     "${(uiState.settings.phoneRadioVolume * 100f).roundToInt()}%",
@@ -724,6 +729,10 @@ private fun PlayerHomeScreen(
                     val spk = uiState.settings.dlnaDeviceName
                     if (spk.isNotBlank()) "WiFi • $spk" else "WiFi-speaker"
                 }
+                OutputMode.CHROMECAST -> {
+                    val cast = uiState.settings.chromecastName
+                    if (cast.isNotBlank()) "Cast • $cast" else "Chromecast"
+                }
                 OutputMode.PHONE_BLUETOOTH -> "Telefoon / Bluetooth"
             }
 
@@ -745,6 +754,9 @@ private fun PlayerHomeScreen(
                             }
                             if (uiState.dlnaDevices.isEmpty() && !uiState.isScanningDlna) {
                                 engine.scanDlnaDevices()
+                            }
+                            if (uiState.chromecastDevices.isEmpty() && !uiState.isScanningChromecast) {
+                                engine.scanChromecastDevices()
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1007,6 +1019,7 @@ private fun SpeakerPickerBottomSheet(
                         .clickable {
                             engine.scanSonos()
                             engine.scanDlnaDevices()
+                            engine.scanChromecastDevices()
                         }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1019,7 +1032,7 @@ private fun SpeakerPickerBottomSheet(
                         modifier = Modifier.size(15.dp),
                     )
                     Text(
-                        text = if (uiState.isScanningSonos || uiState.isScanningDlna) "Zoeken..." else "Ververs",
+                        text = if (uiState.isScanningSonos || uiState.isScanningDlna || uiState.isScanningChromecast) "Zoeken..." else "Ververs",
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1083,7 +1096,34 @@ private fun SpeakerPickerBottomSheet(
                 )
             }
 
-            // 3. Always offer Telefoon / Bluetooth
+            // 3. Chromecast devices
+            if (uiState.chromecastDevices.isNotEmpty()) {
+                uiState.chromecastDevices.forEach { dev ->
+                    val isActive = cfg.outputMode == OutputMode.CHROMECAST && cfg.chromecastIp == dev.ip && cfg.chromecastPort == dev.port
+                    SpeakerPickerRow(
+                        title = "Cast • ${dev.name}",
+                        subtitle = "${dev.model} (${dev.ip})",
+                        isActive = isActive,
+                        onClick = {
+                            engine.switchOutputQuick(OutputMode.CHROMECAST, chromecastDevice = dev)
+                            onDismiss()
+                        },
+                    )
+                }
+            } else if (cfg.chromecastIp.isNotBlank()) {
+                val isActive = cfg.outputMode == OutputMode.CHROMECAST
+                SpeakerPickerRow(
+                    title = "Cast • ${cfg.chromecastName.ifBlank { cfg.chromecastIp }}",
+                    subtitle = "Opgeslagen Chromecast",
+                    isActive = isActive,
+                    onClick = {
+                        engine.switchOutputQuick(OutputMode.CHROMECAST)
+                        onDismiss()
+                    },
+                )
+            }
+
+            // 4. Always offer Telefoon / Bluetooth
             val isPhoneActive = cfg.outputMode == OutputMode.PHONE_BLUETOOTH
             SpeakerPickerRow(
                 title = "Telefoon / Bluetooth",
@@ -1549,7 +1589,7 @@ private fun OptionsScreen(
 
     val activePlaylistLabel = when (uiState.settings.outputMode) {
         OutputMode.SONOS -> uiState.settings.sonosFavoriteTitle.ifBlank { "Kies Sonos Favoriet" }
-        OutputMode.DLNA_SPOTIFY_CONNECT -> uiState.settings.spotifyConnectPlaylistName.ifBlank { AppSettings.DEFAULT_PLAYLIST_NAME }
+        OutputMode.DLNA_SPOTIFY_CONNECT, OutputMode.CHROMECAST -> uiState.settings.spotifyConnectPlaylistName.ifBlank { AppSettings.DEFAULT_PLAYLIST_NAME }
         OutputMode.PHONE_BLUETOOTH -> uiState.settings.phoneSpotifyPlaylistName.ifBlank { AppSettings.DEFAULT_PLAYLIST_NAME }
     }
     val activeSpeakerLabel = when (uiState.settings.outputMode) {
@@ -1560,6 +1600,10 @@ private fun OptionsScreen(
         OutputMode.DLNA_SPOTIFY_CONNECT -> {
             val spk = uiState.settings.dlnaDeviceName
             if (spk.isNotBlank()) "WiFi • $spk" else "WiFi-speaker"
+        }
+        OutputMode.CHROMECAST -> {
+            val cast = uiState.settings.chromecastName
+            if (cast.isNotBlank()) "Cast • $cast" else "Chromecast"
         }
         OutputMode.PHONE_BLUETOOTH -> "Telefoon / Bluetooth"
     }
@@ -1740,7 +1784,9 @@ private fun OptionsScreen(
                                     lineHeight = 17.sp,
                                 )
                             } else if (uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT) {
-                                DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine)
+                                DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine, isChromecast = false)
+                            } else if (uiState.settings.outputMode == OutputMode.CHROMECAST) {
+                                DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine, isChromecast = true)
                             } else {
                                 Text(
                                     "Tik op de knop hieronder: jouw lijst start vanzelf in Spotify. Controleer 1× 🔀 Shuffle en tik op Terug — wij pauzeren Spotify automatisch!",
@@ -1844,6 +1890,19 @@ private fun OptionsScreen(
                                     ),
                                 )
                                 FilterChip(
+                                    selected = uiState.settings.outputMode == OutputMode.CHROMECAST,
+                                    onClick = {
+                                        engine.switchOutputQuick(OutputMode.CHROMECAST)
+                                        if (uiState.chromecastDevices.isEmpty()) engine.scanChromecastDevices()
+                                        if (uiState.spotifyLoggedIn && uiState.spotifyDevices.isEmpty()) engine.refreshSpotifyConnectData()
+                                    },
+                                    label = { Text("📺 Chromecast", fontWeight = FontWeight.SemiBold) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = RadioRed,
+                                        selectedLabelColor = Color.White,
+                                    ),
+                                )
+                                FilterChip(
                                     selected = uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH,
                                     onClick = { engine.switchOutputQuick(OutputMode.PHONE_BLUETOOTH) },
                                     label = { Text("🎧 Telefoon / BT", fontWeight = FontWeight.SemiBold) },
@@ -1881,7 +1940,10 @@ private fun OptionsScreen(
                                 }
                             } else if (uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT) {
                                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-                                DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine)
+                                DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine, isChromecast = false)
+                            } else if (uiState.settings.outputMode == OutputMode.CHROMECAST) {
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                                DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine, isChromecast = true)
                             } else {
                                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                                 Text(
@@ -1921,7 +1983,10 @@ private fun OptionsScreen(
 
                     SettingsGroupSection("BUFFER & CROSSFADE") {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (uiState.settings.outputMode == OutputMode.SONOS || uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT) {
+                            if (uiState.settings.outputMode == OutputMode.SONOS ||
+                                uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT ||
+                                uiState.settings.outputMode == OutputMode.CHROMECAST
+                            ) {
                                 SettingsSwitchRow(
                                     title = "Vooruit luisteren op speaker",
                                     subtitle = "Knipt reclame vóór het eerste woord weg via de lokale buffer",

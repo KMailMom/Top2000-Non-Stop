@@ -146,6 +146,9 @@ fun SetupWizardScreen(
         if (step == 2 && uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT && uiState.dlnaDevices.isEmpty()) {
             engine.scanDlnaDevices()
         }
+        if (step == 2 && uiState.settings.outputMode == OutputMode.CHROMECAST && uiState.chromecastDevices.isEmpty()) {
+            engine.scanChromecastDevices()
+        }
     }
 
     Box(
@@ -338,6 +341,14 @@ fun SetupWizardScreen(
                                 subtitle = "WiiM, HEOS, Bluesound of andere Spotify Connect speaker",
                                 selected = uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT,
                                 onClick = { engine.updateSettings { it.copy(outputMode = OutputMode.DLNA_SPOTIFY_CONNECT) } },
+                            )
+
+                            FocusOutputCard(
+                                icon = Icons.Rounded.CastConnected,
+                                title = "Chromecast",
+                                subtitle = "Google Nest Audio/Mini, Chromecast of Google TV via Google Cast",
+                                selected = uiState.settings.outputMode == OutputMode.CHROMECAST,
+                                onClick = { engine.updateSettings { it.copy(outputMode = OutputMode.CHROMECAST) } },
                             )
 
                             FocusOutputCard(
@@ -545,7 +556,17 @@ fun SetupWizardScreen(
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         Text("WiFi-speaker koppelen", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp)
-                                        DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine)
+                                        DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine, isChromecast = false)
+                                    }
+                                }
+
+                                OutputMode.CHROMECAST -> {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text("Chromecast koppelen", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp)
+                                        DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine, isChromecast = true)
                                     }
                                 }
                             }
@@ -996,47 +1017,112 @@ fun DefaultPlaylistShowcaseCard(
 fun DlnaSpotifyConnectSetupSection(
     uiState: RadioUiState,
     engine: Radio2Engine,
+    isChromecast: Boolean = false,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var clientIdDraft by remember(uiState.settings.spotifyClientId) {
         mutableStateOf(uiState.settings.spotifyClientId)
     }
+    var showManualCastIp by remember { mutableStateOf(false) }
+    var manualCastIp by remember { mutableStateOf("") }
 
-    // STEP 1: WiFi-speaker
-    Text("1. Kies je WiFi-speaker", color = TopGoldLight, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("Werkt met WiiM, Denon, Yamaha, Bluesound, JBL, etc.", color = TextMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-        OutlinedButton(onClick = { engine.scanDlnaDevices() }, enabled = !uiState.isScanningDlna) {
-            if (uiState.isScanningDlna) {
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-            } else {
-                Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
+    if (isChromecast) {
+        // STEP 1: Chromecast
+        Text("1. Kies je Chromecast", color = TopGoldLight, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Google Nest Audio/Mini, Nest Hub, Chromecast & Google TV (Radio 2 via Google Cast, reclame via Spotify Connect).",
+                color = TextMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = { engine.scanChromecastDevices() }, enabled = !uiState.isScanningChromecast) {
+                if (uiState.isScanningChromecast) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
+                }
+                Spacer(Modifier.size(4.dp))
+                Text("Zoek", fontSize = 12.sp)
             }
-            Spacer(Modifier.size(4.dp))
-            Text("Zoek", fontSize = 12.sp)
         }
-    }
 
-    if (uiState.dlnaDevices.isEmpty() && !uiState.isScanningDlna) {
-        Text(
-            "Geen WiFi-speakers gevonden. Zorg dat je telefoon op hetzelfde WiFi zit als je speaker.",
-            color = TextMuted,
-            fontSize = 12.sp,
-        )
-    }
+        if (uiState.chromecastDevices.isEmpty() && !uiState.isScanningChromecast) {
+            Text(
+                "Geen Chromecasts gevonden. Controleer of je op hetzelfde WiFi zit of vul het IP handmatig in.",
+                color = TextMuted,
+                fontSize = 12.sp,
+            )
+            Text(
+                text = if (showManualCastIp) "▲ Handmatig IP verbergen" else "Handmatig Chromecast IP invullen",
+                color = TopGoldLight,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable { showManualCastIp = !showManualCastIp },
+            )
+            AnimatedVisibility(showManualCastIp) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = manualCastIp,
+                        onValueChange = { manualCastIp = it },
+                        placeholder = { Text("192.168.x.x") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(onClick = { engine.scanChromecastDevices(manualCastIp) }) { Text("Zoek") }
+                }
+            }
+        }
 
-    uiState.dlnaDevices.forEach { dev ->
-        SelectableRowCard(
-            title = dev.name,
-            subtitle = "${dev.manufacturer.ifBlank { "WiFi-speaker" }} • ${dev.ip}",
-            selected = uiState.settings.dlnaAvTransportUrl == dev.avTransportUrl,
-            onClick = { engine.selectDlnaDevice(dev) },
-        )
+        uiState.chromecastDevices.forEach { dev ->
+            SelectableRowCard(
+                title = dev.name,
+                subtitle = "${dev.model} • ${dev.ip}:${dev.port}",
+                selected = uiState.settings.chromecastIp == dev.ip && uiState.settings.chromecastPort == dev.port,
+                onClick = { engine.selectChromecastDevice(dev) },
+            )
+        }
+    } else {
+        // STEP 1: WiFi-speaker
+        Text("1. Kies je WiFi-speaker", color = TopGoldLight, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Werkt met WiiM, Denon, Yamaha, Bluesound, JBL, etc.", color = TextMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = { engine.scanDlnaDevices() }, enabled = !uiState.isScanningDlna) {
+                if (uiState.isScanningDlna) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
+                }
+                Spacer(Modifier.size(4.dp))
+                Text("Zoek", fontSize = 12.sp)
+            }
+        }
+
+        if (uiState.dlnaDevices.isEmpty() && !uiState.isScanningDlna) {
+            Text(
+                "Geen WiFi-speakers gevonden. Zorg dat je telefoon op hetzelfde WiFi zit als je speaker.",
+                color = TextMuted,
+                fontSize = 12.sp,
+            )
+        }
+
+        uiState.dlnaDevices.forEach { dev ->
+            SelectableRowCard(
+                title = dev.name,
+                subtitle = "${dev.manufacturer.ifBlank { "WiFi-speaker" }} • ${dev.ip}",
+                selected = uiState.settings.dlnaAvTransportUrl == dev.avTransportUrl,
+                onClick = { engine.selectDlnaDevice(dev) },
+            )
+        }
     }
 
     Spacer(Modifier.height(6.dp))

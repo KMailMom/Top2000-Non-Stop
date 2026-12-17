@@ -158,7 +158,8 @@ class Radio2ForegroundService : Service() {
 
         val targetName = when (st.settings.outputMode) {
             OutputMode.SONOS -> "Sonos (${st.settings.sonosSpeakerName.ifBlank { "Wi-Fi" }})"
-            OutputMode.DLNA_SPOTIFY_CONNECT -> st.settings.dlnaDeviceName.ifBlank { "DLNA + Spotify Connect" }
+            OutputMode.DLNA_SPOTIFY_CONNECT -> st.settings.dlnaDeviceName.ifBlank { "WiFi-speaker" }
+            OutputMode.CHROMECAST -> "Chromecast (${st.settings.chromecastName.ifBlank { "Wi-Fi" }})"
             OutputMode.PHONE_BLUETOOTH -> "Telefoon / Bluetooth"
         }
 

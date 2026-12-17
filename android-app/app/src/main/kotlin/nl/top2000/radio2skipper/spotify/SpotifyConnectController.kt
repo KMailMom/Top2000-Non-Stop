@@ -31,6 +31,9 @@ class SpotifyConnectController(context: Context) {
         !prefs.getString(KEY_ACCESS_TOKEN, null).isNullOrBlank() ||
             !prefs.getString(KEY_REFRESH_TOKEN, null).isNullOrBlank()
 
+    /** Returns a valid OAuth access token for best-effort Spotify Cast wake handshakes. */
+    fun getAccessTokenForCast(): String = runCatching { getValidAccessToken() }.getOrDefault("")
+
     fun getUserName(): String = prefs.getString(KEY_USER_NAME, "") ?: ""
 
     fun logout() {

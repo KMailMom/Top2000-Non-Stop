@@ -59,6 +59,19 @@ class SonosSpeakerRequest(BaseModel):
     speaker_ip: str
 
 
+class ChromecastVolumeRequest(BaseModel):
+    host: str
+    port: int = 8009
+    volume: int
+
+
+class ChromecastWakeRequest(BaseModel):
+    host: str
+    port: int = 8009
+    access_token: str = ""
+    fade_seconds: float = 1.5
+
+
 @app.get("/")
 @app.get("/callback")
 async def serve_index():
@@ -191,6 +204,45 @@ async def sonos_previous(req: SonosSpeakerRequest):
         await asyncio.sleep(0.6)
         np = await manager.poll_sonos_now_playing_once()
         return {"ok": True, "now_playing": np}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/chromecast/discover")
+async def chromecast_discover(manual_ip: str = ""):
+    devices = await asyncio.to_thread(manager.chromecast.discover_devices, manual_ip)
+    return {"devices": devices}
+
+
+@app.post("/api/chromecast/start")
+async def chromecast_start():
+    try:
+        res = await manager.start_chromecast_playback()
+        return {"ok": True, "result": res, "chromecast_active": manager.chromecast_active}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/chromecast/stop")
+async def chromecast_stop():
+    await manager.stop_chromecast_playback()
+    return {"ok": True, "chromecast_active": manager.chromecast_active}
+
+
+@app.post("/api/chromecast/volume")
+async def chromecast_volume(req: ChromecastVolumeRequest):
+    try:
+        vol = await asyncio.to_thread(manager.chromecast.set_volume, req.host, req.port, req.volume)
+        return {"ok": True, "volume": vol}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/chromecast/wake-spotify")
+async def chromecast_wake_spotify(req: ChromecastWakeRequest):
+    try:
+        ok = await asyncio.to_thread(manager.chromecast.wake_spotify_app, req.host, req.port, req.access_token)
+        return {"ok": ok}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

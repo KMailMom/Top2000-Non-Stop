@@ -17,5 +17,11 @@
   "sonos_speaker_ip": "",
   "sonos_speaker_name": "",
   "sonos_favorite_title": "",
-  "sonos_use_delayed_stream": true
+  "sonos_use_delayed_stream": true,
+  "chromecast_ip": "",
+  "chromecast_port": 8009,
+  "chromecast_name": "",
+  "chromecast_model": "",
+  "chromecast_spotify_device_id": "",
+  "chromecast_spotify_device_name": ""
 }

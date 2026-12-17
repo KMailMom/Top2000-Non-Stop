@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Top 2000 Non-Stop — NPO Radio 2</title>
-  <link rel="icon" type="image/png" href="/static/logo.png?v=9" />
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="icon" type="image/png" href="/static/logo.png?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
 </head>
 <body class="mode-radio">
   <div id="ambientBackdrop" class="ambient-backdrop"></div>
@@ -221,6 +221,7 @@
           <span id="bufferPill" class="pill pill-muted">Buffer: 0.0s</span>
           <span id="spotifyPill" class="pill pill-muted">Spotify: niet gekoppeld</span>
           <span id="sonosPill" class="pill pill-muted hidden">Sonos: niet gekozen</span>
+          <span id="chromecastPill" class="pill pill-muted hidden">Chromecast: niet gekozen</span>
         </div>
       </header>
 
@@ -313,6 +314,7 @@
           <p><strong>Moet de Spotify-app op je pc open staan?</strong> <strong>Nee!</strong> In <em>Deze pc (Browser)</em> speelt Spotify rechtstreeks in dit browsertabblad (via Spotify Premium). Op <em>Sonos</em> haalt je speaker de lijst zelf op via Sonos Favorieten.</p>
           <p><strong>Wat moet jij eenmalig doen?</strong><br/>
             • <strong>Op deze pc (Browser):</strong> open via <code>http://127.0.0.1:8000</code>, vul 1× je gratis Spotify Client ID in, log in met Spotify Premium en laat dit tabblad open staan.<br/>
+            • <strong>Op Chromecast:</strong> log hieronder 1× in met Spotify Premium (voor Spotify Connect tijdens reclame) en kies je Chromecast bij <em>Speaker &amp; koppeling</em>.<br/>
             • <strong>Op Sonos (Wi-Fi):</strong> géén Client ID nodig! Zet je afspeellijst in de Sonos-app bij <em>Sonos Favorieten</em> en kies hem hieronder.
           </p>
         </div>
@@ -454,17 +456,55 @@
           <div id="sonosLanHint" class="match-meta"></div>
         </section>
 
+        <section class="card" id="chromecastCard">
+          <div class="card-header">
+            <div>
+              <h3>Chromecast (Google Cast)</h3>
+              <p class="card-desc">Radio 2 direct via Google Cast op je Nest/Chromecast; tijdens reclame via Spotify Connect.</p>
+            </div>
+            <button id="btnScanChromecast" class="btn btn-sm btn-secondary" type="button">🔍 Zoek Cast</button>
+          </div>
+
+          <div class="playlist-picker">
+            <label for="chromecastDeviceSelect">1. Kies Chromecast / Google Nest</label>
+            <select id="chromecastDeviceSelect">
+              <option value="">-- Klik op Zoek Cast --</option>
+            </select>
+          </div>
+
+          <div class="playlist-picker">
+            <label for="chromecastManualIp">Of vul handmatig Chromecast IP in</label>
+            <div class="inline-group">
+              <input id="chromecastManualIp" type="text" placeholder="bijv. 192.168.2.25" autocomplete="off" />
+              <button id="btnProbeChromecastIp" class="btn btn-sm btn-outline" type="button">Zoek IP</button>
+            </div>
+          </div>
+
+          <div class="playlist-picker">
+            <label for="chromecastSpotifyDevSelect">2. Spotify Connect-apparaat (voor reclame)</label>
+            <div class="inline-group">
+              <select id="chromecastSpotifyDevSelect">
+                <option value="">-- Automatisch op naam matchen --</option>
+              </select>
+              <button id="btnRefreshCastSpotifyDevs" class="btn btn-sm btn-outline" type="button" title="Ververs Spotify Connect apparaten">↻</button>
+            </div>
+            <div class="match-meta">Log 1× in bij <strong>Spotify-afspeellijst</strong>. <em>Tip: op Google Nest kan Spotify soms slapen na Radio 2; Chrome 'Tabblad casten' is dan een 100% betrouwbaar alternatief.</em></div>
+          </div>
+        </section>
+
         <section class="card">
           <h3>Geluidsoutput kiezen</h3>
           <p class="card-desc">Je kunt op het hoofdscherm ook altijd direct op de rode <strong>SPEELT AF OP</strong>-balk tikken om snel te wisselen.</p>
           <div class="howto-box">
-            <div class="howto-title">Verschil tussen Deze pc en Sonos</div>
+            <div class="howto-title">Verschil tussen Deze pc, Sonos en Chromecast</div>
             <p><strong>💻 Deze pc (Browser):</strong> Radio 2 werkt direct. Voor Spotify tijdens reclame log je 1× in met Spotify Premium + eigen gratis Client ID (bij <em>Spotify-afspeellijst</em>). De losse Spotify-app hoeft <strong>niet</strong> open te staan.</p>
             <p><strong>🔊 Sonos (Wi-Fi):</strong> Géén Spotify Client ID en géén Spotify-app nodig. Zet je Spotify-lijst 1× bij <em>Sonos Favorieten</em> in de Sonos-app en kies hier je kamer.</p>
+            <p><strong>📺 Chromecast (Google Cast):</strong> Radio 2 speelt direct via Google Cast op je Nest/Chromecast; tijdens reclame schakelt hij via Spotify Connect over (vereist Spotify Premium login).</p>
           </div>
-          <div class="inline-group">
-            <button id="btnOptPickBrowser" class="btn btn-secondary" type="button" style="flex:1;">💻 Deze pc (Browser)</button>
-            <button id="btnOptPickSonos" class="btn btn-primary" type="button" style="flex:1;">🔊 Sonos (Wi-Fi)</button>
+          <div class="inline-group" style="flex-wrap: wrap;">
+            <button id="btnOptPickBrowser" class="btn btn-secondary" type="button" style="flex:1;">💻 Deze pc</button>
+            <button id="btnOptPickSonos" class="btn btn-primary" type="button" style="flex:1;">🔊 Sonos</button>
+            <button id="btnOptPickChromecast" class="btn btn-secondary" type="button" style="flex:1;">📺 Chromecast</button>
           </div>
         </section>
       </div>
@@ -648,6 +688,13 @@
                 <span>Speelt Radio 2 en jouw Spotify-favoriet rechtstreeks op je Sonos-boxen</span>
               </span>
             </button>
+            <button id="setupCardChromecast" class="focus-card" type="button">
+              <span class="focus-card-icon">📺</span>
+              <span class="focus-card-text">
+                <strong>Chromecast (Google Cast)</strong>
+                <span>Speelt Radio 2 via Google Cast op je Nest/Chromecast en reclame via Spotify Connect</span>
+              </span>
+            </button>
             <button id="setupCardBrowser" class="focus-card active" type="button">
               <span class="focus-card-icon">💻</span>
               <span class="focus-card-text">
@@ -733,6 +780,6 @@
   <audio id="radioAudio" preload="none"></audio>
 
   <script src="https://sdk.scdn.co/spotify-player.js"></script>
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>
