@@ -8,14 +8,9 @@ android-app/local.properties
 .env
 .env.*
 
-# ---- Auteursrechtelijk beschermde jingle-audio (Bring Your Own Jingles) ----
-intro.mp4
-outro.mp4
-jingles/intro/*
-jingles/outro/*
-!jingles/README.md
-android-app/app/src/main/assets/jingles/intro/*.wav
-android-app/app/src/main/assets/jingles/outro/*.wav
+# ---- Losse kopieën van jingle-audio in de hoofdmap (echte jingles staan in jingles/ en android-app/assets/) ----
+/intro.mp4
+/outro.mp4
 
 # ---- Logs & tijdelijke analysebestanden ----
 logs/
