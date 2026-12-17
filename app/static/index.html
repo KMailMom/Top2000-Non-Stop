@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Top 2000 Non-Stop — NPO Radio 2</title>
+  <link rel="icon" type="image/png" href="/static/logo.png?v=8" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
+</head>
+<body class="mode-radio">
+  <div id="ambientBackdrop" class="ambient-backdrop"></div>
+
+  <div id="localhostBanner" class="banner banner-warn hidden">
+    <span>Je opent deze pagina via <strong>localhost</strong>. Voor Spotify-inloggen moet het adres <strong>http://127.0.0.1:8000</strong> zijn.</span>
+    <button id="btnRedirectLoopback" class="btn btn-sm btn-primary" type="button">Open 127.0.0.1:8000</button>
+  </div>
+
+  <!-- MAIN VIEW: FULL-BLEED AMBIENT PLAYER (LAYOUT 1, PIXEL-LOCKED) -->
+  <main class="player-shell">
+    <div class="player-column">
+      <!-- 1. OPTIE 1: CLICKABLE RADIO 2 | SPOTIFY SEGMENTED SWITCHER -->
+      <div class="switcher-wrap">
+        <div class="source-switcher" role="group" aria-label="Bron kiezen">
+          <button id="btnSegRadio" class="seg-btn seg-radio active" type="button">
+            <svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/>
+              <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/>
+              <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+              <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/>
+              <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>
+            </svg>
+            <span>Radio 2</span>
+            <span id="eqRadio" class="eq-bars" aria-hidden="true"><span></span><span></span><span></span></span>
+          </button>
+
+          <button id="btnSegSpotify" class="seg-btn seg-spotify" type="button">
+            <svg class="seg-icon" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.58 14.42a.75.75 0 0 1-1.03.25c-2.82-1.72-6.37-2.11-10.55-1.15a.75.75 0 1 1-.33-1.46c4.57-1.04 8.5-.6 11.66 1.33a.75.75 0 0 1 .25 1.03zm1.22-2.72a.94.94 0 0 1-1.29.31c-3.23-1.99-8.15-2.56-11.97-1.4a.94.94 0 1 1-.55-1.8c4.37-1.33 9.79-.68 13.5 1.6a.94.94 0 0 1 .31 1.29zm.11-2.84C14.04 8.56 7.64 8.35 3.94 9.47a1.12 1.12 0 1 1-.65-2.15c4.25-1.29 11.31-1.04 15.77 1.61a1.12 1.12 0 1 1-1.15 1.93z"/>
+            </svg>
+            <span>Spotify</span>
+            <span id="eqSpotify" class="eq-bars is-invisible" aria-hidden="true"><span></span><span></span><span></span></span>
+          </button>
+        </div>
+
+        <div id="modeSubtitle" class="mode-subtitle">Gepauzeerd — druk op Play om te starten</div>
+      </div>
+
+      <!-- 2. AIRY CENTERED HD ALBUM ARTWORK -->
+      <div class="cover-stage">
+        <div class="cover-frame">
+          <img id="heroCover" src="/static/logo.png?v=8" alt="Albumhoes" crossorigin="anonymous" />
+        </div>
+      </div>
+
+      <!-- 3. CENTERED TITLE & ARTIST (FIXED-HEIGHT SLOT) -->
+      <div class="track-header">
+        <h1 id="heroTitle" class="hero-title">NPO Radio 2 Live</h1>
+        <p id="heroArtist" class="hero-artist">Top 2000 Non-Stop</p>
+      </div>
+
+      <!-- 4. OPTICALLY CENTERED TOP 2000 STATS (STIJL 2 SLIM — FIXED SLOT) -->
+      <div id="top2000Strip" class="top2000-strip is-invisible">
+        <div class="t2k-col">
+          <span class="t2k-lbl">HOOGSTE</span>
+          <strong id="t2kBest" class="t2k-val t2k-gold">#1</strong>
+        </div>
+        <div class="t2k-div"></div>
+        <div class="t2k-col">
+          <span class="t2k-lbl">PIEKJAAR</span>
+          <strong id="t2kPeakYear" class="t2k-val">2025</strong>
+        </div>
+        <div class="t2k-div"></div>
+        <div class="t2k-col">
+          <span id="t2kCol3Lbl" class="t2k-lbl">NOTERINGEN</span>
+          <strong id="t2kCol3Val" class="t2k-val">28×</strong>
+        </div>
+      </div>
+
+      <!-- 5. TRANSPORT CONTROLS (PREV | BIG WHITE PLAY/PAUSE | NEXT or TOP 2000 LIST) -->
+      <div class="transport-row">
+        <button id="btnPrevTrack" class="skip-btn is-invisible" type="button" title="Vorige nummer" aria-label="Vorige nummer" disabled>
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/>
+          </svg>
+        </button>
+
+        <button id="btnStartStop" class="play-btn" type="button" title="Start / Pauze" aria-label="Start of pauze">
+          <svg id="iconPlay" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <svg id="iconPause" class="hidden" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+        </button>
+
+        <!-- Pixel-locked right slot: TOP 2000 (2026) on Radio 2, Skip Next on Spotify -->
+        <div class="right-transport-slot">
+          <button id="btnNextTrack" class="skip-btn slot-stacked is-invisible" type="button" title="Volgende nummer" aria-label="Volgende nummer" disabled>
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
+            </svg>
+          </button>
+
+          <button id="btnOpenTop2000" class="top2000-circle-btn slot-stacked" type="button" title="Open Top 2000 van 2026" aria-label="Top 2000 van 2026">
+            <span class="t2k-btn-top">TOP</span>
+            <span class="t2k-btn-yr">2000</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 6. SLIM UNIFIED VOLUME SLIDER -->
+      <div class="volume-bar">
+        <svg class="vol-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M3 10v4h4l5 5V5L7 10H3zm13.5 2c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/>
+        </svg>
+        <input id="volMain" type="range" min="0" max="100" value="85" aria-label="Volume" />
+        <span id="volMainVal" class="vol-pct">85%</span>
+      </div>
+
+      <!-- 7. SPOTIFY CONNECT-STYLE OUTPUT BAR + OPTIES BUTTON -->
+      <div class="connect-row">
+        <button id="btnOpenSpeakers" class="connect-bar" type="button">
+          <span class="connect-icon-wrap">
+            <svg class="connect-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="2" width="16" height="20" rx="3"/>
+              <circle cx="12" cy="14" r="4"/>
+              <circle cx="12" cy="6.5" r="1" fill="currentColor"/>
+            </svg>
+            <span id="connectLiveDot" class="connect-dot hidden"></span>
+          </span>
+          <span class="connect-text">
+            <span id="connectLabel" class="connect-kicker">GELUIDSOUTPUT</span>
+            <strong id="connectDeviceName" class="connect-device">Deze pc (Browser)</strong>
+          </span>
+          <svg class="connect-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 12 15 18 9"/>
+          </svg>
+        </button>
+
+        <button id="btnOpenOptions" class="options-btn" type="button" title="Instellingen" aria-label="Instellingen">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="#0d141c"/>
+            <line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="#0d141c"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Fixed-height bottom secondary Radio 2 line -->
+      <div id="secondaryRadioLine" class="secondary-radio is-invisible">&nbsp;</div>
+    </div>
+  </main>
+
+  <!-- QUICK SPEAKER PICKER BOTTOM SHEET (SPOTIFY CONNECT STYLE) -->
+  <div id="speakerSheetBackdrop" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="speakerSheetTitle">
+    <div class="sheet-panel">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <div>
+          <h2 id="speakerSheetTitle">Kies geluidsoutput</h2>
+          <p class="sheet-sub">Schakel direct zonder alle instellingen te openen</p>
+        </div>
+        <button id="btnQuickScanSpeakers" class="btn btn-xs btn-outline" type="button">↻ Ververs</button>
+      </div>
+      <div id="speakerQuickList" class="speaker-quick-list"></div>
+      <div class="sheet-foot">
+        <button id="btnSheetOpenOptions" class="sheet-link" type="button">
+          <span>Afspeellijst, Spotify-koppeling &amp; alle opties</span>
+          <strong class="gold-text">Open →</strong>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOP 2000 VAN 2026 OVERLAY (LIJST 3 — SNELFILTERS + HUIDIG UUR + STIJGERS/DALERS) -->
+  <div id="top2000Overlay" class="subscreen-overlay hidden" role="dialog" aria-modal="true" aria-label="Top 2000 van 2026">
+    <div class="subscreen-column">
+      <header class="subscreen-header">
+        <div class="subscreen-header-left">
+          <button id="btnCloseTop2000" class="circle-back-btn" type="button" aria-label="Terug">←</button>
+          <div>
+            <h2 class="subscreen-title">Top 2000 <span class="gold-text">2026</span></h2>
+            <p id="t2kHeaderSub" class="subscreen-sub">Officiële NPO Radio 2 lijst</p>
+          </div>
+        </div>
+        <button id="btnToggleT2kSearch" class="circle-back-btn" type="button" title="Zoeken" aria-label="Zoeken">🔍</button>
+      </header>
+
+      <div id="t2kSearchWrap" class="hidden" style="margin-bottom: 10px;">
+        <input id="t2kSearchInput" type="text" placeholder="Zoek nummer, artiest of #positie..." autocomplete="off" />
+      </div>
+
+      <div id="t2kFilterRow" class="chip-scroll-row"></div>
+
+      <div id="t2kPickHourPanel" class="pick-hour-panel hidden">
+        <div id="t2kDayRow" class="chip-scroll-row"></div>
+        <div id="t2kHourRow" class="chip-scroll-row"></div>
+      </div>
+
+      <div id="t2kListContainer" class="t2k-list-container"></div>
+    </div>
+  </div>
+
+  <!-- INSTELLINGEN B OVERLAY (STRAKKE APP-LIJST + SUBSCHERMEN) -->
+  <div id="optionsOverlay" class="subscreen-overlay hidden" role="dialog" aria-modal="true" aria-label="Instellingen">
+    <div class="subscreen-column">
+      <header class="subscreen-header">
+        <div class="subscreen-header-left">
+          <button id="btnOptionsBack" class="circle-back-btn" type="button" aria-label="Terug">←</button>
+          <div>
+            <h2 id="optionsPageTitle" class="subscreen-title">Instellingen</h2>
+            <p id="optionsPageSub" class="subscreen-sub">Top 2000 Non-Stop</p>
+          </div>
+        </div>
+        <div class="topbar-status">
+          <span id="streamPill" class="pill pill-muted">Stream: verbinden...</span>
+          <span id="bufferPill" class="pill pill-muted">Buffer: 0.0s</span>
+          <span id="spotifyPill" class="pill pill-muted">Spotify: niet gekoppeld</span>
+          <span id="sonosPill" class="pill pill-muted hidden">Sonos: niet gekozen</span>
+        </div>
+      </header>
+
+      <!-- MAIN INSTELLINGEN B LIST -->
+      <div id="optMainPage" class="settings-b-stack">
+        <div class="settings-group">
+          <div class="settings-group-lbl">AFSPELEN</div>
+          <div class="settings-group-card">
+            <button id="navOptPlaylist" class="settings-nav-row" type="button">
+              <div class="settings-row-text">
+                <div class="settings-row-title">Spotify-afspeellijst</div>
+                <div id="sumPlaylistLabel" class="settings-row-sub gold-text">Verdwenen uit de Top 2000 (2026)</div>
+              </div>
+              <span class="settings-chevron">›</span>
+            </button>
+            <div class="settings-divider"></div>
+            <button id="navOptSpeaker" class="settings-nav-row" type="button">
+              <div class="settings-row-text">
+                <div class="settings-row-title">Speaker &amp; koppeling</div>
+                <div id="sumSpeakerLabel" class="settings-row-sub">Deze pc (Browser)</div>
+              </div>
+              <span class="settings-chevron">›</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <div class="settings-group-lbl">RECLAME-SKIP</div>
+          <div class="settings-group-card">
+            <label class="settings-switch-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title">Nieuws &amp; verkeer overslaan</div>
+                <div class="settings-row-sub">Blijf rond het hele uur op Spotify tot na het 2e blok</div>
+              </div>
+              <input id="chkSkipNews" class="ios-switch" type="checkbox" />
+            </label>
+            <div class="settings-divider"></div>
+            <label class="settings-switch-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title">Spotify-nummer hervatten</div>
+                <div class="settings-row-sub">Ga bij het volgende blok verder waar je was gebleven</div>
+              </div>
+              <input id="chkResumeTrack" class="ios-switch" type="checkbox" checked />
+            </label>
+            <div class="settings-divider"></div>
+            <button id="navOptTiming" class="settings-nav-row" type="button">
+              <div class="settings-row-text">
+                <div class="settings-row-title">Automatisch terugschakelen &amp; timing</div>
+                <div id="sumTimingLabel" class="settings-row-sub">Noodrem 8 min/blok • 4s buffer</div>
+              </div>
+              <span class="settings-chevron">›</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <div class="settings-group-lbl">GEAVANCEERD</div>
+          <div class="settings-group-card">
+            <button id="navOptDetector" class="settings-nav-row" type="button">
+              <div class="settings-row-text">
+                <div class="settings-row-title">Herkenningsmeter &amp; gevoeligheid</div>
+                <div id="sumDetectorLabel" class="settings-row-sub">Intro 45% • Outro 48%</div>
+              </div>
+              <span class="settings-chevron">›</span>
+            </button>
+            <div class="settings-divider"></div>
+            <button id="navOptLogbook" class="settings-nav-row" type="button">
+              <div class="settings-row-text">
+                <div class="settings-row-title">Logboek &amp; statistieken</div>
+                <div id="sumLogbookLabel" class="settings-row-sub">0 blokken • 0m reclame overgeslagen</div>
+              </div>
+              <span class="settings-chevron">›</span>
+            </button>
+            <div class="settings-divider"></div>
+            <button id="btnReopenSetup" class="settings-nav-row" type="button">
+              <div class="settings-row-text">
+                <div class="settings-row-title coral-text">Setup-wizard opnieuw openen</div>
+                <div class="settings-row-sub">Doorloop de 4-stappen instelhulp opnieuw</div>
+              </div>
+              <span class="settings-chevron">›</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUBPAGE 1: PLAYLIST & SPOTIFY -->
+      <div id="optSubPlaylist" class="settings-b-stack hidden">
+        <div class="playlist-showcase-card">
+          <img src="/static/default_playlist_cover.jpg?v=8" alt="Verdwenen uit de Top 2000" class="showcase-cover" />
+          <div class="showcase-meta">
+            <span class="kicker-gold">AANBEVOLEN LIJST</span>
+            <strong>Verdwenen uit de Top 2000 (2026)</strong>
+            <p>Klassiekers die ooit in de Top 2000 stonden, maar nu net buiten de lijst vallen.</p>
+          </div>
+        </div>
+
+        <section class="card" id="spotifyCard">
+          <div class="card-header">
+            <div>
+              <h3>Spotify (Deze pc)</h3>
+              <p class="card-desc">Jouw muziek tijdens reclame in deze browser (automatisch op shuffle).</p>
+            </div>
+            <button id="btnSpotifyHelp" class="btn btn-sm btn-outline" type="button">Hulp</button>
+          </div>
+
+          <div id="spotifySetupBox" class="spotify-setup">
+            <div class="input-row">
+              <label for="spotifyClientId">Spotify Client ID</label>
+              <div class="inline-group">
+                <input id="spotifyClientId" type="text" placeholder="Plak hier je Spotify Client ID..." autocomplete="off" />
+                <button id="btnSaveClientId" class="btn btn-secondary" type="button">Opslaan</button>
+              </div>
+            </div>
+            <div class="setup-actions">
+              <button id="btnSpotifyLogin" class="btn btn-spotify" type="button">Koppel met Spotify Premium</button>
+            </div>
+            <details id="spotifyGuide" class="guide-box" open>
+              <summary><strong>Eenmalige installatie (~1 min): eigen gratis Spotify Client ID</strong></summary>
+              <p class="card-desc" style="margin: 8px 0 10px;">
+                Met je eigen gratis Client ID werkt alles direct op jouw Spotify Premium-account. <em>Gebruik je Sonos? Dan heb je dit niet nodig!</em>
+              </p>
+              <ol>
+                <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> en log in.</li>
+                <li>Klik op <strong>Create app</strong> en vul een naam in (bijv. <em>Top 2000 Non-Stop</em>).</li>
+                <li>Plak bij <strong>Redirect URIs</strong> exact dit adres en klik op <strong>Add</strong>:
+                  <div class="copy-box">
+                    <code id="redirectUriText">http://127.0.0.1:8000/callback</code>
+                    <button id="btnCopyRedirect" class="btn btn-xs btn-outline" type="button">Kopieer</button>
+                  </div>
+                </li>
+                <li>Vink <strong>Web Playback SDK</strong> én <strong>Web API</strong> aan en klik op <strong>Save</strong>.</li>
+                <li>Open <strong>Settings</strong>, kopieer je <strong>Client ID</strong>, plak hem hierboven en klik op <strong>Opslaan → Koppel met Spotify Premium</strong>.</li>
+              </ol>
+            </details>
+          </div>
+
+          <div id="spotifyConnectedBox" class="hidden">
+            <div class="spotify-user-bar">
+              <span id="spotifyUserLabel">Ingelogd als Spotify-gebruiker</span>
+              <button id="btnSpotifyLogout" class="btn btn-xs btn-outline" type="button">Uitloggen</button>
+            </div>
+
+            <div class="playlist-picker">
+              <label for="playlistSelect">Kies jouw afspeellijst</label>
+              <div class="inline-group">
+                <select id="playlistSelect">
+                  <option value="">-- Afspeellijsten laden... --</option>
+                </select>
+                <button id="btnRefreshPlaylists" class="btn btn-sm btn-outline" type="button" title="Vernieuwen">↻</button>
+              </div>
+            </div>
+
+            <div class="playlist-picker">
+              <label for="playlistUrlInput">Of plak een Spotify afspeellijst-link</label>
+              <div class="inline-group">
+                <input id="playlistUrlInput" type="text" placeholder="https://open.spotify.com/playlist/..." />
+                <button id="btnUsePlaylistUrl" class="btn btn-sm btn-secondary" type="button">Gebruik</button>
+              </div>
+            </div>
+
+            <div class="volume-pair">
+              <div class="volume-control">
+                <label for="volRadio">Radio 2 volume <span id="volRadioVal">85%</span></label>
+                <input id="volRadio" type="range" min="0" max="100" value="85" />
+              </div>
+              <div class="volume-control">
+                <label for="volSpotify">Spotify volume <span id="volSpotifyVal">80%</span></label>
+                <input id="volSpotify" type="range" min="0" max="100" value="80" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" id="sonosFavoritesCard">
+          <div class="card-header">
+            <div>
+              <h3>Sonos Favorieten (Spotify op Sonos)</h3>
+              <p class="card-desc">Kies welke Spotify-lijst op Sonos speelt tijdens reclame.</p>
+            </div>
+            <button id="btnRefreshSonosFavs" class="btn btn-sm btn-outline" type="button">↻ Vernieuw</button>
+          </div>
+          <div class="playlist-picker">
+            <label for="sonosFavoriteSelect">Kies Sonos Favoriet</label>
+            <select id="sonosFavoriteSelect">
+              <option value="">-- Kies eerst een Sonos-kamer --</option>
+            </select>
+            <div class="match-meta">Zet je Spotify-lijst in de Sonos-app bij <strong>Sonos Favorieten</strong> en klik op Vernieuw.</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- SUBPAGE 2: SPEAKER & CONNECTION -->
+      <div id="optSubSpeaker" class="settings-b-stack hidden">
+        <section class="card" id="sonosCard">
+          <div class="card-header">
+            <div>
+              <h3>Sonos (Wi-Fi)</h3>
+              <p class="card-desc">Speel Radio 2 en jouw Spotify-favoriet rechtstreeks op je Sonos-boxen.</p>
+            </div>
+            <button id="btnScanSonos" class="btn btn-sm btn-secondary" type="button">🔍 Zoek boxen</button>
+          </div>
+
+          <div class="playlist-picker">
+            <label for="sonosSpeakerSelect">Kies Sonos-kamer / groep</label>
+            <select id="sonosSpeakerSelect">
+              <option value="">-- Klik op Zoek boxen --</option>
+            </select>
+          </div>
+
+          <div id="sonosLanHint" class="match-meta"></div>
+        </section>
+
+        <section class="card">
+          <h3>Geluidsoutput kiezen</h3>
+          <p class="card-desc">Je kunt op het hoofdscherm ook altijd direct op de rode <strong>SPEELT AF OP</strong>-balk tikken om snel te wisselen.</p>
+          <div class="inline-group">
+            <button id="btnOptPickBrowser" class="btn btn-secondary" type="button" style="flex:1;">💻 Deze pc (Browser)</button>
+            <button id="btnOptPickSonos" class="btn btn-primary" type="button" style="flex:1;">🔊 Sonos (Wi-Fi)</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- SUBPAGE 3: TIMING & FAIL-SAFE EXPLANATION -->
+      <div id="optSubTiming" class="settings-b-stack hidden">
+        <section class="card">
+          <h3>Automatisch terugschakelen (noodrem per blok)</h3>
+          <div class="slider-item">
+            <label for="safetyMinutesSlider">Maximale tijd per reclameblok <strong id="safetyMinutesVal" class="gold-text">8 min / blok</strong></label>
+            <input id="safetyMinutesSlider" type="range" min="2" max="15" step="0.5" value="8" />
+          </div>
+
+          <div class="failsafe-guide">
+            <div class="failsafe-title">Hoe werkt een reclameblok &amp; de noodrem?</div>
+            <p><strong>1. Reclame op Radio 2:</strong> Rond het hele uur start blok 1 (~4 min vóór het uur) met een <em>intro-jingle</em> en stopt met een <em>outro-jingle</em>. Daarna komen nieuws &amp; verkeer (~3 min), gevolgd door blok 2 (opnieuw intro → outro).</p>
+            <p><strong>2. Herkenning:</strong> De app luistert een paar seconden vooruit op de livestream en herkent automatisch de vaste intro- en outro-jingles.</p>
+            <p><strong>3. Automatisch wisselen:</strong> Bij de intro schakelt hij vloeiend over naar Spotify; bij de outro direct terug naar Radio 2. Staat <em>'Nieuws &amp; verkeer overslaan'</em> aan, dan wacht hij op de 2e outro.</p>
+            <p><strong>4. Waarom de noodrem (<span class="failsafeMinEcho">8</span> min / blok)?</strong> Mocht een outro door een uitzondering gemist worden (bijv. als een dj eroverheen praat), dan gaat de app na max. <span class="failsafeMinEcho">8</span> min toch vanzelf terug naar Radio 2. <strong>Staat 'Nieuws &amp; verkeer overslaan' aan, dan begint deze teller bij blok 2 automatisch opnieuw!</strong></p>
+          </div>
+        </section>
+
+        <section class="card">
+          <h3>Buffer &amp; Crossfade</h3>
+          <label class="settings-switch-row" style="padding: 4px 0;">
+            <div class="settings-row-text">
+              <div class="settings-row-title">Vooruit luisteren op Sonos</div>
+              <div class="settings-row-sub">Knipt reclame vóór het eerste woord weg via de lokale buffer</div>
+            </div>
+            <input id="chkSonosDelayed" class="ios-switch" type="checkbox" checked />
+          </label>
+          <div class="settings-divider" style="margin: 0;"></div>
+          <div class="settings-grid">
+            <div class="setting-field">
+              <label for="delaySeconds">Vooruit-luisterbuffer (sec)</label>
+              <input id="delaySeconds" type="number" min="0" max="10" step="0.5" value="4.0" />
+            </div>
+            <div class="setting-field">
+              <label for="crossfadeSeconds">Crossfade duur (sec)</label>
+              <input id="crossfadeSeconds" type="number" min="0.5" max="6" step="0.5" value="2.0" />
+            </div>
+          </div>
+          <button id="btnSaveSettings" class="btn btn-primary" type="button">Instellingen opslaan</button>
+        </section>
+      </div>
+
+      <!-- SUBPAGE 4: LIVE DETECTOR & SENSITIVITY -->
+      <div id="optSubDetector" class="settings-b-stack hidden">
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h3>Live Herkenningsmeter</h3>
+              <p class="card-desc">Hoe dichter bij 100%, hoe zekerder een jingle wordt herkend.</p>
+            </div>
+            <div class="sim-buttons">
+              <button id="btnSimIntro" class="btn btn-sm btn-outline" type="button">Test Intro</button>
+              <button id="btnSimOutro" class="btn btn-sm btn-outline" type="button">Test Outro</button>
+            </div>
+          </div>
+
+          <div class="gauge-row">
+            <div class="gauge-box">
+              <div class="gauge-head">
+                <span class="dot dot-intro"></span>
+                <span>Intro</span>
+                <strong id="introScorePct">0%</strong>
+              </div>
+              <div class="progress-track">
+                <div id="introBar" class="progress-fill intro-fill"></div>
+                <div id="introThreshMarker" class="thresh-marker" style="left: 45%"></div>
+              </div>
+              <div id="introMatchName" class="match-meta">Geen match</div>
+            </div>
+
+            <div class="gauge-box">
+              <div class="gauge-head">
+                <span class="dot dot-outro"></span>
+                <span>Outro</span>
+                <strong id="outroScorePct">0%</strong>
+              </div>
+              <div class="progress-track">
+                <div id="outroBar" class="progress-fill outro-fill"></div>
+                <div id="outroThreshMarker" class="thresh-marker" style="left: 48%"></div>
+              </div>
+              <div id="outroMatchName" class="match-meta">Geen match</div>
+            </div>
+          </div>
+
+          <div class="chart-wrap">
+            <canvas id="scoreChart" width="520" height="140"></canvas>
+          </div>
+
+          <div class="sliders-grid">
+            <div class="slider-item">
+              <label for="introThreshold">Gevoeligheid Intro <strong id="introThresholdVal">45%</strong></label>
+              <input id="introThreshold" type="range" min="20" max="90" value="45" />
+            </div>
+            <div class="slider-item">
+              <label for="outroThreshold">Gevoeligheid Outro <strong id="outroThresholdVal">48%</strong></label>
+              <input id="outroThreshold" type="range" min="20" max="90" value="48" />
+            </div>
+          </div>
+
+          <div class="audio-meter-wrap">
+            <span>Radio 2 signaal</span>
+            <div class="audio-meter"><div id="audioLevelBar" class="audio-meter-fill"></div></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h3>Geladen Jingles</h3>
+              <p class="card-desc">Extra bestanden in <code>jingles/intro</code> of <code>jingles/outro</code> worden direct meegenomen.</p>
+            </div>
+            <button id="btnReloadJingles" class="btn btn-sm btn-secondary" type="button">↻ Herlaad</button>
+          </div>
+          <div class="jingles-list-grid">
+            <div>
+              <h4>Intro (<span id="introCount">0</span>)</h4>
+              <ul id="introList" class="jingle-list"></ul>
+            </div>
+            <div>
+              <h4>Outro (<span id="outroCount">0</span>)</h4>
+              <ul id="outroList" class="jingle-list"></ul>
+            </div>
+          </div>
+          <div id="jingleErrors" class="error-box hidden"></div>
+        </section>
+      </div>
+
+      <!-- SUBPAGE 5: LOGBOOK & STATS -->
+      <div id="optSubLogbook" class="settings-b-stack hidden">
+        <div class="stats-pair">
+          <div class="stat-card"><span class="stat-lbl">Reclameblokken</span><strong id="statBlocks">0</strong></div>
+          <div class="stat-card"><span class="stat-lbl">Reclame gemist</span><strong id="statTime">0m 00s</strong></div>
+        </div>
+        <section class="card">
+          <h3>Meldingen deze sessie</h3>
+          <ul id="eventLog" class="event-log"></ul>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- SETUP C OVERLAY (4 ULTRA-KORTE FOCUS-KAARTEN) -->
+  <div id="setupOverlay" class="subscreen-overlay hidden" role="dialog" aria-modal="true" aria-label="Snelle setup">
+    <div class="setup-column">
+      <div class="setup-topbar">
+        <div class="setup-dots" id="setupDots">
+          <span class="s-dot active"></span>
+          <span class="s-dot"></span>
+          <span class="s-dot"></span>
+          <span class="s-dot"></span>
+        </div>
+        <button id="btnSetupSkip" class="setup-skip-btn" type="button">Overslaan</button>
+      </div>
+
+      <div class="setup-stage">
+        <!-- STEP 1 -->
+        <div id="setupStep0" class="setup-step">
+          <img src="/static/logo.png?v=8" alt="Top 2000 Non-Stop" class="setup-hero-logo" />
+          <h2 class="setup-title">Klaar in 30 seconden</h2>
+          <p class="setup-sub">Luister live naar NPO Radio 2 en wissel bij reclame automatisch naar jouw Spotify-muziek.</p>
+          <div class="setup-info-box">
+            <div class="setup-check-item"><span>✓</span><span>Automatische reclame-herkenning op Radio 2</span></div>
+            <div class="setup-check-item"><span>✓</span><span>Werkt direct op deze pc én op Sonos (Wi-Fi)</span></div>
+            <div class="setup-check-item"><span>✓</span><span>Live Top 2000-noteringen &amp; complete 2026-lijst ingebouwd</span></div>
+          </div>
+        </div>
+
+        <!-- STEP 2 -->
+        <div id="setupStep1" class="setup-step hidden">
+          <h2 class="setup-title">Waarop wil je luisteren?</h2>
+          <p class="setup-sub">Je kunt later in de speler altijd met 1 klik van speaker wisselen.</p>
+          <div class="focus-cards-stack">
+            <button id="setupCardSonos" class="focus-card" type="button">
+              <span class="focus-card-icon">🔊</span>
+              <span class="focus-card-text">
+                <strong>Sonos (Wi-Fi)</strong>
+                <span>Speelt Radio 2 en jouw Spotify-favoriet rechtstreeks op je Sonos-boxen</span>
+              </span>
+            </button>
+            <button id="setupCardBrowser" class="focus-card active" type="button">
+              <span class="focus-card-icon">💻</span>
+              <span class="focus-card-text">
+                <strong>Deze pc (Browser)</strong>
+                <span>Speelt via de speakers, koptelefoon of Bluetooth van deze computer</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- STEP 3 -->
+        <div id="setupStep2" class="setup-step hidden">
+          <img src="/static/default_playlist_cover.jpg?v=8" alt="Verdwenen uit de Top 2000" class="setup-playlist-cover" />
+          <span class="kicker-gold">AANBEVOLEN AFSPEELLIJST</span>
+          <h2 class="setup-title" style="margin-top:4px;">Verdwenen uit de Top 2000 (2026)</h2>
+          <p class="setup-sub">Klassiekers die ooit in de Top 2000 stonden, maar nu net buiten de lijst vallen. Zo blijft het tijdens reclame 100% Top 2000-sfeer!</p>
+          <div id="setupMusicActionBox" class="setup-info-box" style="text-align:center;">
+            <p id="setupMusicHint" style="margin:0 0 10px;font-size:12.5px;color:rgba(255,255,255,0.8);"></p>
+            <button id="btnSetupOpenMusicConfig" class="btn btn-spotify" type="button">Koppel Spotify / kies lijst</button>
+          </div>
+        </div>
+
+        <!-- STEP 4 -->
+        <div id="setupStep3" class="setup-step hidden">
+          <h2 class="setup-title">Laatste check</h2>
+          <p class="setup-sub">Jouw reclame-regels &amp; noodrem (staan al optimaal ingesteld).</p>
+          <div class="settings-group-card" style="width:100%;text-align:left;">
+            <label class="settings-switch-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title">Nieuws &amp; verkeer overslaan</div>
+                <div class="settings-row-sub">Blijf rond het hele uur op Spotify tot na het 2e blok</div>
+              </div>
+              <input id="setupChkSkipNews" class="ios-switch" type="checkbox" />
+            </label>
+            <div class="settings-divider"></div>
+            <label class="settings-switch-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title">Spotify-nummer hervatten</div>
+                <div class="settings-row-sub">Ga bij het volgende blok verder waar je was gebleven</div>
+              </div>
+              <input id="setupChkResumeTrack" class="ios-switch" type="checkbox" checked />
+            </label>
+            <div class="settings-divider"></div>
+            <div style="padding: 12px 16px;">
+              <div class="slider-item">
+                <label for="setupSafetySlider">Noodrem bij gemiste outro <strong id="setupSafetyVal" class="gold-text">8 min / blok</strong></label>
+                <input id="setupSafetySlider" type="range" min="2" max="15" step="0.5" value="8" />
+              </div>
+            </div>
+          </div>
+
+          <div class="failsafe-guide" style="width:100%;text-align:left;margin-top:12px;">
+            <div class="failsafe-title">Hoe werkt een reclameblok &amp; de noodrem?</div>
+            <p><strong>1. Reclame op Radio 2:</strong> Rond het hele uur start blok 1 (~4 min vóór het uur) met een <em>intro-jingle</em> en stopt met een <em>outro-jingle</em>. Daarna komen nieuws &amp; verkeer (~3 min), gevolgd door blok 2 (opnieuw intro → outro).</p>
+            <p><strong>2. Herkenning:</strong> De app luistert een paar seconden vooruit op de livestream en herkent automatisch de vaste intro- en outro-jingles.</p>
+            <p><strong>3. Automatisch wisselen:</strong> Bij de intro schakelt hij vloeiend over naar Spotify; bij de outro direct terug naar Radio 2. Staat <em>'Nieuws &amp; verkeer overslaan'</em> aan, dan wacht hij op de 2e outro.</p>
+            <p><strong>4. Waarom de noodrem (<span class="failsafeMinEcho">8</span> min / blok)?</strong> Mocht een outro een keer gemist worden (bijv. als een dj eroverheen praat), dan gaat de app na max. <span class="failsafeMinEcho">8</span> min toch vanzelf terug naar Radio 2. <strong>Staat 'Nieuws &amp; verkeer overslaan' aan, dan begint deze teller bij blok 2 automatisch opnieuw!</strong></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="setup-footer">
+        <button id="btnSetupPrev" class="circle-back-btn hidden" type="button" aria-label="Vorige">←</button>
+        <button id="btnSetupNext" class="setup-next-btn" type="button">Doorgaan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden HTML5 Radio 2 player -->
+  <audio id="radioAudio" preload="none"></audio>
+
+  <script src="https://sdk.scdn.co/spotify-player.js"></script>
+  <script src="/static/app.js?v=8"></script>
+</body>
+</html>

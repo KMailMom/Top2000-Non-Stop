@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+android-app/
+*.apk
+config.json
+intro.mp4
+outro.mp4
+Start_Radio2_Tool.bat
+Top2000-Non-Stop-Logo.png
+.git/

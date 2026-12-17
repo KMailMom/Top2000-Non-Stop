@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: top2000-non-stop
+    runtime: docker
+    plan: free
+    autoDeploy: false
+    envVars:
+      - key: PUBLIC_WEB_MODE
+        value: "1"

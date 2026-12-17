@@ -1,0 +1,56 @@
+# ---- Persoonlijke gegevens, sleutels & lokale configuratie ----
+config.json
+android-app/keystore.properties
+android-app/local.properties
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+
+# ---- Auteursrechtelijk beschermde jingle-audio (Bring Your Own Jingles) ----
+intro.mp4
+outro.mp4
+jingles/intro/*
+jingles/outro/*
+!jingles/README.md
+android-app/app/src/main/assets/jingles/intro/*.wav
+android-app/app/src/main/assets/jingles/outro/*.wav
+
+# ---- Logs & tijdelijke analysebestanden ----
+logs/
+*.jsonl
+*.log
+
+# ---- Python & PyInstaller ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+dist_exe/
+build_exe/
+dist/
+build/
+*.spec
+
+# ---- Android / Gradle builds ----
+android-app/.gradle/
+android-app/.idea/
+android-app/build/
+android-app/app/build/
+android-app/captures/
+
+# ---- Gebouwde binaries (horen bij GitHub Releases, niet in git) ----
+*.apk
+*.aab
+*.exe
+*.zip
+
+# ---- Losse/andere projectmappen in de lokale map ----
+antipsychotica-switch-tool/
+top2000-verdwenen-spotify/
+
+# ---- OS rommel ----
+.DS_Store
+Thumbs.db
+desktop.ini
