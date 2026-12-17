@@ -66,15 +66,13 @@ Mocht een *outro-jingle* door een uitzondering gemist worden (bijvoorbeeld doord
 
 ## Aan de slag
 
-### 1. Eigen jingles toevoegen (*Bring Your Own Jingles*)
-Om auteursrechtelijke redenen zitten er geen opnames van NPO Radio 2 / STER in deze repository.
-Plaats je eigen korte jingle-fragmenten (`.mp4`, `.mp3`, `.wav` of `.m4a`) in:
-- `jingles/intro/` — begin van het reclameblok
-- `jingles/outro/` — einde van het reclameblok
+### 1. PC-versie starten
 
-*(Op Android kun je jingles ook rechtstreeks in de app importeren via **Instellingen → Herkenningsmeter & gevoeligheid**.)*
+**Optie A — Direct starten op Windows (`.exe`, aanbevolen)**
+1. Download `Top2000-Non-Stop.exe` via de [Releases-pagina](https://github.com/bovaha/Top2000-Non-Stop/releases/latest).
+2. Dubbelklik op `Top2000-Non-Stop.exe` — Python installeren is niet nodig. De webinterface opent automatisch op `http://127.0.0.1:8000`.
 
-### 2. PC Webversie starten (Windows / macOS / Linux)
+**Optie B — Starten vanuit Python (Windows / macOS / Linux)**
 ```bash
 python -m venv .venv
 # Windows:
@@ -84,16 +82,10 @@ python launcher.py
 ```
 De webinterface opent automatisch op `http://127.0.0.1:8000` (op Windows kun je daarna gewoon dubbelklikken op `Start_Radio2_Tool.bat`).
 
-### 3. Android-app bouwen
-1. Open de map `android-app/` in Android Studio (of bouw via Gradle met JDK 21).
-2. *(Optioneel voor een gesigneerde Release-APK)* Kopieer `android-app/keystore.properties.example` naar `android-app/keystore.properties` en vul je eigen keystore in.
-3. Bouw de app:
-   ```bash
-   cd android-app
-   ./gradlew assembleRelease
-   ```
+### 2. Android-app installeren
+Download de nieuwste `.apk` (`Top2000-Non-Stop-v1.4.1.apk`) via de [Releases-pagina](https://github.com/bovaha/Top2000-Non-Stop/releases/latest) en installeer deze direct op je Android-telefoon.
 
-### 4. Spotify koppelen (eigen gratis Client ID)
+### 3. Spotify koppelen (eigen gratis Client ID)
 Voor de **PC-browser** of **WiFi-speaker (Spotify Connect)** maak je in ~1 minuut een eigen gratis app aan op [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard):
 - Redirect URI voor PC-web: `http://127.0.0.1:8000/callback`
 - Redirect URI voor Android: `top2000nonstop://callback`
@@ -121,7 +113,7 @@ Voor de **PC-browser** of **WiFi-speaker (Spotify Connect)** maak je in ~1 minuu
 │       └── ui/              # Ambient speler, Top 2000 2026 Lijst 3, Instellingen B & Setup C
 ├── launcher.py              # Entrypoint voor standalone Windows executable
 ├── config.example.json      # Voorbeeldconfiguratie zonder persoonlijke gegevens
-└── jingles/                 # Map voor eigen intro/outro jingle-opnames
+└── jingles/                 # Intro- en outro-jingles voor reclameherkenning
 ```
 
 ---
