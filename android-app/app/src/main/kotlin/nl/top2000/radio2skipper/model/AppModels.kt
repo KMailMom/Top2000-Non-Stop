@@ -194,5 +194,6 @@ data class RadioUiState(
     val spotifySleepingWarning: Boolean = false,
     val phoneSpotifyPrimed: Boolean = false,
     val phoneSpotifyWakeSkipped: Boolean = false,
+    val lastSwitchError: String = "",
     val settings: AppSettings = AppSettings(),
 )

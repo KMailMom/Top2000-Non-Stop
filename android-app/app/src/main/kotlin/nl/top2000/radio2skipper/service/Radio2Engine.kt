@@ -767,6 +767,20 @@ class Radio2Engine private constructor(private val appContext: Context) {
         _uiState.update { it.copy(spotifySleepingWarning = false) }
     }
 
+    fun clearSwitchError() {
+        _uiState.update { it.copy(lastSwitchError = "") }
+    }
+
+    private fun showToast(message: String, long: Boolean = false) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(
+                appContext,
+                message,
+                if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
     fun skipPhoneSpotifyWakePrompt() {
         _uiState.update { it.copy(phoneSpotifyWakeSkipped = true) }
     }
@@ -974,11 +988,16 @@ class Radio2Engine private constructor(private val appContext: Context) {
         synchronized(introPeakWindow) { introPeakWindow.addLast(now to 0.92f) }
 
         val st = _uiState.value
+        if (!st.isRunning) {
+            showToast("Druk eerst op Play op het hoofdscherm voordat je Test Intro gebruikt.", long = true)
+            return
+        }
         if (st.playbackMode == PlaybackMode.COMMERCIAL && st.newsStage == NewsStage.NEWS_TRAFFIC) {
             newsStartedAtMs = null
             phaseStartedAtMs = now
             _uiState.update { it.copy(newsStage = NewsStage.SECOND_BLOCK) }
             addLog("intro", "Test: 2e reclame-intro (na nieuws/verkeer) — wacht op 2e outro")
+            showToast("Test: 2e reclameblok — blijft op Spotify tot 2e outro")
         } else {
             switchMode(
                 newMode = PlaybackMode.COMMERCIAL,
@@ -986,6 +1005,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 eventType = "intro",
                 fadeDelayMs = 0L,
             )
+            showToast("Test Intro → schakelt over naar Spotify...")
         }
     }
 
@@ -1365,10 +1385,11 @@ class Radio2Engine private constructor(private val appContext: Context) {
     private fun executeChromecastSwitch(targetMode: PlaybackMode) {
         val cfg = _uiState.value.settings
         val castDev = currentChromecastDevice()
+        _uiState.update { it.copy(lastSwitchError = "") }
         runCatching {
             if (targetMode == PlaybackMode.RADIO) {
-                if (cfg.spotifyConnectDeviceId.isNotBlank() && spotifyConnect.isLoggedIn()) {
-                    runCatching { spotifyConnect.pauseOnDevice(cfg.spotifyConnectDeviceId) }
+                if (spotifyConnect.isLoggedIn()) {
+                    runCatching { spotifyConnect.pauseOnDevice(cfg.spotifyConnectDeviceId.ifBlank { null }) }
                 }
                 if (castDev == null) {
                     throw IllegalStateException("Kies eerst een Chromecast in Instellingen.")
@@ -1381,40 +1402,69 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 )
                 addLog("info", "Chromecast (${castDev.name}) speelt Radio 2 ($label)")
             } else {
-                if (!spotifyConnect.isLoggedIn()) {
-                    throw IllegalStateException("Log eerst in bij Spotify Connect.")
-                }
+                // 1. ALWAYS stop Radio 2 cleanly on Chromecast + cut local stream pipe FIRST
+                //    so Radio 2 NEVER keeps playing or bleeds into Spotify!
                 if (castDev != null) {
                     runCatching {
                         chromecastController.fadeOutAndStop(castDev.ip, castDev.port, cfg.crossfadeSeconds)
+                    }.onFailure { err ->
+                        addLog("info", "Chromecast stop-poging waarschuwing: ${err.message}")
                     }
                 }
+                localServer.disconnectActiveClients()
 
-                // 1. Check whether the Chromecast already shows up in Spotify Connect
+                if (!spotifyConnect.isLoggedIn()) {
+                    throw IllegalStateException("Radio 2 is gestopt, maar je bent nog niet ingelogd bij Spotify Connect (Instellingen → Spotify-afspeellijst).")
+                }
+
+                // 2. Check whether the Chromecast already shows up in Spotify Connect
+                fun matchDevice(list: List<nl.top2000.radio2skipper.model.SpotifyDeviceInfo>, hintId: String): nl.top2000.radio2skipper.model.SpotifyDeviceInfo? {
+                    if (hintId.isNotBlank()) {
+                        list.firstOrNull { it.id == hintId }?.let { return it }
+                    }
+                    if (cfg.spotifyConnectDeviceId.isNotBlank()) {
+                        list.firstOrNull { it.id == cfg.spotifyConnectDeviceId }?.let { return it }
+                    }
+                    if (castDev != null) {
+                        list.firstOrNull { it.name.equals(castDev.name, ignoreCase = true) }?.let { return it }
+                        list.firstOrNull {
+                            it.name.contains(castDev.name, ignoreCase = true) ||
+                                castDev.name.contains(it.name, ignoreCase = true)
+                        }?.let { return it }
+                    }
+                    return null
+                }
+
                 var devices = runCatching { spotifyConnect.listDevices() }.getOrDefault(emptyList())
-                var targetDev = devices.firstOrNull { it.id == cfg.spotifyConnectDeviceId }
-                    ?: castDev?.let { c ->
-                        devices.firstOrNull { it.name.equals(c.name, ignoreCase = true) }
-                            ?: devices.firstOrNull { it.name.contains(c.name, ignoreCase = true) || c.name.contains(it.name, ignoreCase = true) }
-                    }
+                var targetDev = matchDevice(devices, "")
+                var wakeDevId = ""
+                var wakeDetail = ""
 
-                // 2. If Chromecast disappeared from Spotify Connect after Radio 2, try waking Spotify Cast App (CC32E753)
+                // 3. If Chromecast disappeared from Spotify Connect after Radio 2, launch Spotify Cast App (CC32E753)
                 if (targetDev == null && castDev != null) {
-                    addLog("info", "Chromecast wakker maken voor Spotify Connect (${castDev.name})...")
+                    addLog("info", "Spotify Cast app openen op ${castDev.name}...")
                     val token = spotifyConnect.getAccessTokenForCast()
-                    chromecastController.wakeSpotifyApp(castDev.ip, castDev.port, token)
-                    Thread.sleep(2200L)
-                    devices = runCatching { spotifyConnect.listDevices() }.getOrDefault(emptyList())
-                    targetDev = devices.firstOrNull { it.id == cfg.spotifyConnectDeviceId }
-                        ?: devices.firstOrNull { it.name.equals(castDev.name, ignoreCase = true) }
-                        ?: devices.firstOrNull { it.name.contains(castDev.name, ignoreCase = true) || castDev.name.contains(it.name, ignoreCase = true) }
+                    val wakeRes = chromecastController.wakeSpotifyApp(castDev.ip, castDev.port, token, cfg.spotifyClientId)
+                    wakeDevId = wakeRes.deviceId
+                    wakeDetail = wakeRes.detail
+                    addLog("info", "Spotify Cast wake: ok=${wakeRes.accepted} (${wakeRes.detail})")
+
+                    // Poll Spotify Connect up to 3 times while the Chromecast/Google TV registers online
+                    for (attempt in 1..3) {
+                        Thread.sleep(1300L)
+                        devices = runCatching { spotifyConnect.listDevices() }.getOrDefault(emptyList())
+                        targetDev = matchDevice(devices, wakeDevId)
+                        if (targetDev != null) break
+                    }
                 }
 
-                val targetId = targetDev?.id ?: cfg.spotifyConnectDeviceId
+                val targetId = targetDev?.id ?: wakeDevId.ifBlank { cfg.spotifyConnectDeviceId }
                 if (targetId.isBlank()) {
+                    val reasonExtra = if (wakeDetail.isNotBlank()) " ($wakeDetail)" else ""
                     throw IllegalStateException(
-                        "Chromecast '${castDev?.name ?: ""}' is niet zichtbaar in Spotify Connect. " +
-                            "Tip: open 1× Spotify en cast naar deze speaker, of gebruik Google Home → Audio casten met Telefoon/Bluetooth."
+                        "Chromecast '${castDev?.name ?: ""}' werd niet zichtbaar in Spotify Connect$reasonExtra. " +
+                            "Tip: Google TV / Nest weigert soms automatische Spotify-login door externe apps — " +
+                            "gebruik dan Google Home → Audio casten met Telefoon/Bluetooth."
                     )
                 }
 
@@ -1429,7 +1479,10 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 addLog("info", "Spotify op Chromecast ($targetName) speelt '${cfg.spotifyConnectPlaylistName}' ($detail)")
             }
         }.onFailure { err ->
-            addLog("error", "Chromecast / Spotify fout: ${err.message}")
+            val msg = err.message ?: "Onbekende fout bij Chromecast"
+            _uiState.update { it.copy(lastSwitchError = msg) }
+            addLog("error", "Chromecast / Spotify fout: $msg")
+            showToast("Chromecast: $msg", long = true)
         }
     }
 

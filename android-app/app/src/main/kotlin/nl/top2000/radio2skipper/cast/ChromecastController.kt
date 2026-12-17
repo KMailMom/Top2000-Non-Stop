@@ -264,6 +264,12 @@ class ChromecastController(private val context: Context) {
         return label
     }
 
+    data class SpotifyWakeResult(
+        val accepted: Boolean,
+        val deviceId: String = "",
+        val detail: String = "",
+    )
+
     fun fadeOutAndStop(host: String, port: Int = 8009, fadeSeconds: Float = 1.5f) {
         withCastSocket(host, port) { _, input, output ->
             sendConnect(output, RECEIVER_ID)
@@ -271,78 +277,90 @@ class ChromecastController(private val context: Context) {
                 input, output, RECEIVER_ID, NS_RECEIVER,
                 JSONObject().put("type", "GET_STATUS"),
                 "RECEIVER_STATUS",
-                3000L,
+                3500L,
             )
-            val startLevel = status?.optJSONObject("status")?.optJSONObject("volume")?.optDouble("level", 0.5) ?: 0.5
-            val sessionId = findAnySessionId(status).ifBlank { lastActiveSessionId }
+            val volObj = status?.optJSONObject("status")?.optJSONObject("volume")
+            val controlType = volObj?.optString("controlType", "") ?: ""
+            val startLevel = volObj?.optDouble("level", 0.5) ?: 0.5
+            val mediaApp = findMediaApp(status)
+            val sessionId = mediaApp?.optString("sessionId", "").orEmpty().ifBlank { lastActiveSessionId }
+            val transportId = mediaApp?.optString("transportId", "").orEmpty()
 
-            val steps = 5
-            val sleepMs = ((fadeSeconds * 1000f) / steps).toLong().coerceIn(80L, 450L)
-            for (i in 1..steps) {
-                val lvl = (startLevel * (1.0 - i.toDouble() / steps)).coerceAtLeast(0.02)
-                sendJson(
-                    output, RECEIVER_ID, NS_RECEIVER,
-                    JSONObject()
-                        .put("type", "SET_VOLUME")
-                        .put("volume", JSONObject().put("level", lvl))
-                        .put("requestId", reqCounter.getAndIncrement())
-                )
-                Thread.sleep(sleepMs)
+            // Only fade Cast volume when the device actually supports adjustable Cast volume
+            // (Google TV Streamer / HDMI-CEC devices often report controlType="fixed")
+            val canFadeVolume = controlType != "fixed" && fadeSeconds >= 0.4f && startLevel > 0.05
+            if (canFadeVolume) {
+                val steps = 4
+                val sleepMs = ((fadeSeconds * 1000f) / steps).toLong().coerceIn(80L, 350L)
+                for (i in 1..steps) {
+                    val lvl = (startLevel * (1.0 - i.toDouble() / steps)).coerceAtLeast(0.02)
+                    sendAndWaitForType(
+                        input, output, RECEIVER_ID, NS_RECEIVER,
+                        JSONObject().put("type", "SET_VOLUME").put("volume", JSONObject().put("level", lvl)),
+                        "RECEIVER_STATUS",
+                        600L,
+                    )
+                    Thread.sleep(sleepMs)
+                }
             }
 
+            // 1. Explicitly STOP media playback inside the active media receiver (important for Google TV Streamer!)
+            if (transportId.isNotBlank()) {
+                runCatching {
+                    sendConnect(output, transportId)
+                    val mStatus = sendAndWaitForType(
+                        input, output, transportId, NS_MEDIA,
+                        JSONObject().put("type", "GET_STATUS"),
+                        "MEDIA_STATUS",
+                        2000L,
+                    )
+                    val mSessionId = mStatus?.optJSONArray("status")?.optJSONObject(0)?.optInt("mediaSessionId", -1) ?: -1
+                    if (mSessionId >= 0) {
+                        sendAndWaitForType(
+                            input, output, transportId, NS_MEDIA,
+                            JSONObject().put("type", "STOP").put("mediaSessionId", mSessionId),
+                            "MEDIA_STATUS",
+                            2000L,
+                        )
+                    }
+                }
+            }
+
+            // 2. STOP the receiver application session and WAIT for RECEIVER_STATUS confirmation
             if (sessionId.isNotBlank()) {
-                sendJson(
-                    output, RECEIVER_ID, NS_RECEIVER,
-                    JSONObject()
-                        .put("type", "STOP")
-                        .put("sessionId", sessionId)
-                        .put("requestId", reqCounter.getAndIncrement())
+                sendAndWaitForType(
+                    input, output, RECEIVER_ID, NS_RECEIVER,
+                    JSONObject().put("type", "STOP").put("sessionId", sessionId),
+                    "RECEIVER_STATUS",
+                    3000L,
                 )
-                Thread.sleep(250L)
             }
             lastActiveSessionId = ""
 
-            // Restore volume so Spotify plays at the user's normal level
-            sendJson(
-                output, RECEIVER_ID, NS_RECEIVER,
-                JSONObject()
-                    .put("type", "SET_VOLUME")
-                    .put("volume", JSONObject().put("level", startLevel).put("muted", false))
-                    .put("requestId", reqCounter.getAndIncrement())
-            )
+            // 3. Restore volume if we faded it down
+            if (canFadeVolume) {
+                sendAndWaitForType(
+                    input, output, RECEIVER_ID, NS_RECEIVER,
+                    JSONObject().put("type", "SET_VOLUME").put("volume", JSONObject().put("level", startLevel).put("muted", false)),
+                    "RECEIVER_STATUS",
+                    1200L,
+                )
+            }
         }
     }
 
     fun stop(host: String, port: Int = 8009) {
-        withCastSocket(host, port) { _, input, output ->
-            sendConnect(output, RECEIVER_ID)
-            val status = sendAndWaitForType(
-                input, output, RECEIVER_ID, NS_RECEIVER,
-                JSONObject().put("type", "GET_STATUS"),
-                "RECEIVER_STATUS",
-                3000L,
-            )
-            val sessionId = findAnySessionId(status).ifBlank { lastActiveSessionId }
-            if (sessionId.isNotBlank()) {
-                sendJson(
-                    output, RECEIVER_ID, NS_RECEIVER,
-                    JSONObject()
-                        .put("type", "STOP")
-                        .put("sessionId", sessionId)
-                        .put("requestId", reqCounter.getAndIncrement())
-                )
-                Thread.sleep(200L)
-            }
-            lastActiveSessionId = ""
-        }
+        fadeOutAndStop(host, port, fadeSeconds = 0f)
     }
 
     /**
      * Best-effort wake-up of the official Spotify Cast receiver app (CC32E753) on the Chromecast
      * so it re-appears in Spotify Connect after Radio 2 closed it.
+     * Captures the device's Spotify Connect `deviceID` from `getInfoResponse` and tries both
+     * `addUser` and `setCredentials` handshakes.
      */
-    fun wakeSpotifyApp(host: String, port: Int, accessToken: String): Boolean {
-        if (accessToken.isBlank()) return false
+    fun wakeSpotifyApp(host: String, port: Int, accessToken: String, clientId: String = ""): SpotifyWakeResult {
+        if (accessToken.isBlank()) return SpotifyWakeResult(false, detail = "Geen Spotify access token")
         return runCatching {
             withCastSocket(host, port) { _, input, output ->
                 sendConnect(output, RECEIVER_ID)
@@ -350,32 +368,35 @@ class ChromecastController(private val context: Context) {
                     .put("type", "LAUNCH")
                     .put("appId", SPOTIFY_CAST_APP_ID)
                 val status = sendAndWaitForType(
-                    input, output, RECEIVER_ID, NS_RECEIVER, launchPayload, "RECEIVER_STATUS", 8000L,
+                    input, output, RECEIVER_ID, NS_RECEIVER, launchPayload, "RECEIVER_STATUS", 9000L,
                     predicate = { json -> findApp(json, SPOTIFY_CAST_APP_ID) != null },
-                ) ?: return@withCastSocket false
+                ) ?: return@withCastSocket SpotifyWakeResult(false, detail = "Spotify Cast app opende niet op tijd")
 
-                val appObj = findApp(status, SPOTIFY_CAST_APP_ID) ?: return@withCastSocket false
+                val appObj = findApp(status, SPOTIFY_CAST_APP_ID)
+                    ?: return@withCastSocket SpotifyWakeResult(false, detail = "Spotify Cast sessie niet gevonden")
                 val transportId = appObj.optString("transportId", "")
-                if (transportId.isBlank()) return@withCastSocket false
+                if (transportId.isBlank()) {
+                    return@withCastSocket SpotifyWakeResult(false, detail = "Spotify Cast transportId ontbreekt")
+                }
 
                 sendConnect(output, transportId)
 
-                val getInfo = JSONObject()
-                    .put("type", "getInfo")
-                    .put(
-                        "payload",
-                        JSONObject()
-                            .put("remoteName", "Top 2000 Non-Stop")
-                            .put("deviceAPI_isGroup", false)
-                    )
-                sendJson(output, transportId, NS_SPOTIFY, getInfo)
+                val getInfoPayload = JSONObject()
+                    .put("remoteName", "Top 2000 Non-Stop")
+                    .put("deviceAPI_isGroup", false)
+                    .put("version", "2.7.1")
+                if (clientId.isNotBlank()) getInfoPayload.put("clientID", clientId)
+                sendJson(
+                    output, transportId, NS_SPOTIFY,
+                    JSONObject().put("type", "getInfo").put("payload", getInfoPayload)
+                )
 
-                // Wait briefly for getInfoResponse
-                waitForNamespaceMessage(input, output, NS_SPOTIFY, 3500L) {
+                val infoResp = waitForNamespaceMessage(input, output, NS_SPOTIFY, 3500L) {
                     it.optString("type") == "getInfoResponse"
                 }
+                val discoveredDeviceId = infoResp?.optJSONObject("payload")?.optString("deviceID", "").orEmpty()
 
-                // Attempt credential handoff with user's OAuth token
+                // 1. Standard Zeroconf addUser handshake
                 val addUser = JSONObject()
                     .put("type", "addUser")
                     .put(
@@ -383,20 +404,40 @@ class ChromecastController(private val context: Context) {
                         JSONObject()
                             .put("blob", accessToken)
                             .put("tokenType", "accesstoken")
+                            .put("version", "2.7.1")
                     )
                 sendJson(output, transportId, NS_SPOTIFY, addUser)
 
-                val resp = waitForNamespaceMessage(input, output, NS_SPOTIFY, 4500L) {
+                val resp = waitForNamespaceMessage(input, output, NS_SPOTIFY, 4000L) {
                     val t = it.optString("type")
                     t == "addUserResponse" || t == "addUserError"
                 }
-                val ok = resp != null && resp.optString("type") == "addUserResponse"
-                Log.i(TAG, "Spotify Cast wake handshake result: ok=$ok resp=$resp")
-                ok
+                if (resp != null && resp.optString("type") == "addUserResponse") {
+                    val respDevId = resp.optJSONObject("payload")?.optString("deviceID", "").orEmpty()
+                        .ifBlank { discoveredDeviceId }
+                    Log.i(TAG, "Spotify Cast addUser OK deviceId=$respDevId")
+                    return@withCastSocket SpotifyWakeResult(true, deviceId = respDevId, detail = "addUserResponse OK")
+                }
+
+                // 2. Fallback: setCredentials handshake used by some Cast / Android TV Spotify receivers
+                sendJson(
+                    output, transportId, NS_SPOTIFY,
+                    JSONObject()
+                        .put("type", "setCredentials")
+                        .put("credentials", accessToken)
+                )
+                val credResp = waitForNamespaceMessage(input, output, NS_SPOTIFY, 3000L) {
+                    val t = it.optString("type")
+                    t == "setCredentialsResponse" || t == "addUserResponse" || t.contains("Error", ignoreCase = true)
+                }
+                val ok = credResp != null && !credResp.optString("type").contains("Error", ignoreCase = true)
+                val detail = resp?.toString() ?: credResp?.toString() ?: "Geen antwoord van Spotify Cast app"
+                Log.i(TAG, "Spotify Cast wake result ok=$ok devId=$discoveredDeviceId detail=$detail")
+                SpotifyWakeResult(ok, deviceId = discoveredDeviceId, detail = detail.take(140))
             }
         }.getOrElse { e ->
             Log.w(TAG, "Spotify Cast wake mislukt: ${e.message}")
-            false
+            SpotifyWakeResult(false, detail = e.message ?: "Onbekende fout")
         }
     }
 
@@ -514,14 +555,20 @@ class ChromecastController(private val context: Context) {
         return null
     }
 
-    private fun findAnySessionId(receiverStatus: JSONObject?): String {
-        val apps = receiverStatus?.optJSONObject("status")?.optJSONArray("applications") ?: return ""
+    private fun findMediaApp(receiverStatus: JSONObject?): JSONObject? {
+        val apps = receiverStatus?.optJSONObject("status")?.optJSONArray("applications") ?: return null
+        // Prefer our Default Media Receiver (CC1AD845) over Backdrop / idle screens
         for (i in 0 until apps.length()) {
             val app = apps.optJSONObject(i) ?: continue
-            val sid = app.optString("sessionId", "")
-            if (sid.isNotBlank()) return sid
+            if (app.optString("appId") == DEFAULT_MEDIA_RECEIVER_APP_ID) return app
         }
-        return ""
+        for (i in 0 until apps.length()) {
+            val app = apps.optJSONObject(i) ?: continue
+            if (!app.optBoolean("isIdleScreen", false) && app.optString("sessionId", "").isNotBlank()) {
+                return app
+            }
+        }
+        return null
     }
 
     private fun getLocalIpForTarget(targetIp: String): String {

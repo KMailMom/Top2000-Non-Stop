@@ -196,7 +196,30 @@ class SpotifyConnectController(context: Context) {
             detail = "willekeurig nummer (shuffle)"
         }
 
-        apiRequest("PUT", "/me/player/play$devQuery", body.toString())
+        fun sendPlay(payload: JSONObject) {
+            try {
+                apiRequest("PUT", "/me/player/play$devQuery", payload.toString())
+            } catch (err: Exception) {
+                val msg = err.message.orEmpty()
+                if (msg.contains("(404)") && !deviceId.isNullOrBlank()) {
+                    // Device just woke up / isn't active yet: explicitly transfer playback first, then retry!
+                    val transferBody = JSONObject()
+                        .put("device_ids", org.json.JSONArray().put(deviceId))
+                        .put("play", false)
+                    runCatching { apiRequest("PUT", "/me/player", transferBody.toString()) }
+                    Thread.sleep(650L)
+                    apiRequest("PUT", "/me/player/play$devQuery", payload.toString())
+                } else if (msg.contains("(400)") && payload.has("offset") && playlistUri.isNotBlank()) {
+                    // Offset position out of range: retry cleanly without offset
+                    val simple = JSONObject().put("context_uri", playlistUri)
+                    apiRequest("PUT", "/me/player/play$devQuery", simple.toString())
+                } else {
+                    throw err
+                }
+            }
+        }
+
+        sendPlay(body)
         // Re-assert shuffle=true once playback is guaranteed active on the speaker
         Thread.sleep(450L)
         runCatching {

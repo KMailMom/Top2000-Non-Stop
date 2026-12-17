@@ -241,8 +241,8 @@ async def chromecast_volume(req: ChromecastVolumeRequest):
 @app.post("/api/chromecast/wake-spotify")
 async def chromecast_wake_spotify(req: ChromecastWakeRequest):
     try:
-        ok = await asyncio.to_thread(manager.chromecast.wake_spotify_app, req.host, req.port, req.access_token)
-        return {"ok": ok}
+        res = await asyncio.to_thread(manager.chromecast.wake_spotify_app, req.host, req.port, req.access_token)
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

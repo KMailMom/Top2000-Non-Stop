@@ -417,13 +417,15 @@ class ChromecastController:
         return None
 
     @staticmethod
-    def _find_any_session_id(status: dict[str, Any] | None) -> str:
+    def _find_media_app(status: dict[str, Any] | None) -> dict[str, Any] | None:
         apps = (status or {}).get("status", {}).get("applications") or []
         for a in apps:
-            sid = str(a.get("sessionId") or "")
-            if sid:
-                return sid
-        return ""
+            if a.get("appId") == DEFAULT_MEDIA_RECEIVER_APP_ID:
+                return a
+        for a in apps:
+            if not a.get("isIdleScreen") and a.get("sessionId"):
+                return a
+        return None
 
     def get_volume(self, host: str, port: int = 8009) -> int:
         with self._open_socket(host, port) as sock:
@@ -507,61 +509,75 @@ class ChromecastController:
     def fade_out_and_stop(self, host: str, port: int = 8009, fade_seconds: float = 1.5) -> None:
         with self._open_socket(host, port) as sock:
             _write_framed(sock, SENDER_ID, RECEIVER_ID, NS_CONNECTION, {"type": "CONNECT"})
-            status = self._send_and_wait(sock, RECEIVER_ID, NS_RECEIVER, {"type": "GET_STATUS"}, "RECEIVER_STATUS", 3.0)
-            start_level = float((status or {}).get("status", {}).get("volume", {}).get("level", 0.5))
-            sid = self._find_any_session_id(status) or self._last_session_id
+            status = self._send_and_wait(sock, RECEIVER_ID, NS_RECEIVER, {"type": "GET_STATUS"}, "RECEIVER_STATUS", 3.5)
+            vol_obj = (status or {}).get("status", {}).get("volume") or {}
+            control_type = str(vol_obj.get("controlType") or "")
+            start_level = float(vol_obj.get("level", 0.5))
+            media_app = self._find_media_app(status)
+            sid = str((media_app or {}).get("sessionId") or "") or self._last_session_id
+            transport_id = str((media_app or {}).get("transportId") or "")
 
-            steps = 5
-            sleep_s = max(0.08, min(0.45, float(fade_seconds) / steps))
-            for i in range(1, steps + 1):
-                lvl = max(0.02, start_level * (1.0 - i / steps))
-                _write_framed(
-                    sock,
-                    SENDER_ID,
-                    RECEIVER_ID,
-                    NS_RECEIVER,
-                    {"type": "SET_VOLUME", "volume": {"level": lvl}, "requestId": self._next_req_id()},
-                )
-                time.sleep(sleep_s)
+            can_fade = control_type != "fixed" and float(fade_seconds) >= 0.4 and start_level > 0.05
+            if can_fade:
+                steps = 4
+                sleep_s = max(0.08, min(0.35, float(fade_seconds) / steps))
+                for i in range(1, steps + 1):
+                    lvl = max(0.02, start_level * (1.0 - i / steps))
+                    self._send_and_wait(
+                        sock,
+                        RECEIVER_ID,
+                        NS_RECEIVER,
+                        {"type": "SET_VOLUME", "volume": {"level": lvl}},
+                        "RECEIVER_STATUS",
+                        timeout=0.6,
+                    )
+                    time.sleep(sleep_s)
+
+            # Explicitly STOP active media inside Default Media Receiver (important on Google TV Streamer)
+            if transport_id:
+                try:
+                    _write_framed(sock, SENDER_ID, transport_id, NS_CONNECTION, {"type": "CONNECT"})
+                    m_status = self._send_and_wait(sock, transport_id, NS_MEDIA, {"type": "GET_STATUS"}, "MEDIA_STATUS", 2.0)
+                    st_list = (m_status or {}).get("status") or []
+                    if st_list and "mediaSessionId" in st_list[0]:
+                        self._send_and_wait(
+                            sock,
+                            transport_id,
+                            NS_MEDIA,
+                            {"type": "STOP", "mediaSessionId": st_list[0]["mediaSessionId"]},
+                            "MEDIA_STATUS",
+                            2.0,
+                        )
+                except Exception:
+                    pass
 
             if sid:
-                _write_framed(
+                self._send_and_wait(
                     sock,
-                    SENDER_ID,
                     RECEIVER_ID,
                     NS_RECEIVER,
-                    {"type": "STOP", "sessionId": sid, "requestId": self._next_req_id()},
+                    {"type": "STOP", "sessionId": sid},
+                    "RECEIVER_STATUS",
+                    timeout=3.0,
                 )
-                time.sleep(0.25)
             self._last_session_id = ""
-            _write_framed(
-                sock,
-                SENDER_ID,
-                RECEIVER_ID,
-                NS_RECEIVER,
-                {"type": "SET_VOLUME", "volume": {"level": start_level, "muted": False}, "requestId": self._next_req_id()},
-            )
+            if can_fade:
+                self._send_and_wait(
+                    sock,
+                    RECEIVER_ID,
+                    NS_RECEIVER,
+                    {"type": "SET_VOLUME", "volume": {"level": start_level, "muted": False}},
+                    "RECEIVER_STATUS",
+                    timeout=1.2,
+                )
 
     def stop(self, host: str, port: int = 8009) -> None:
-        with self._open_socket(host, port) as sock:
-            _write_framed(sock, SENDER_ID, RECEIVER_ID, NS_CONNECTION, {"type": "CONNECT"})
-            status = self._send_and_wait(sock, RECEIVER_ID, NS_RECEIVER, {"type": "GET_STATUS"}, "RECEIVER_STATUS", 3.0)
-            sid = self._find_any_session_id(status) or self._last_session_id
-            if sid:
-                _write_framed(
-                    sock,
-                    SENDER_ID,
-                    RECEIVER_ID,
-                    NS_RECEIVER,
-                    {"type": "STOP", "sessionId": sid, "requestId": self._next_req_id()},
-                )
-                time.sleep(0.2)
-            self._last_session_id = ""
+        self.fade_out_and_stop(host, port, fade_seconds=0.0)
 
-    def wake_spotify_app(self, host: str, port: int, access_token: str) -> bool:
-        """Best-effort launch of Spotify Cast App (CC32E753) + addUser handshake."""
+    def wake_spotify_app(self, host: str, port: int, access_token: str) -> dict[str, Any]:
+        """Best-effort launch of Spotify Cast App (CC32E753) + addUser/setCredentials handshake."""
         if not access_token:
-            return False
+            return {"ok": False, "device_id": "", "detail": "Geen Spotify access token"}
         try:
             with self._open_socket(host, port) as sock:
                 _write_framed(sock, SENDER_ID, RECEIVER_ID, NS_CONNECTION, {"type": "CONNECT"})
@@ -571,12 +587,12 @@ class ChromecastController:
                     NS_RECEIVER,
                     {"type": "LAUNCH", "appId": SPOTIFY_CAST_APP_ID},
                     "RECEIVER_STATUS",
-                    timeout=8.0,
+                    timeout=9.0,
                     predicate=lambda d: self._find_app(d, SPOTIFY_CAST_APP_ID) is not None,
                 )
                 app = self._find_app(status, SPOTIFY_CAST_APP_ID)
                 if not app or not app.get("transportId"):
-                    return False
+                    return {"ok": False, "device_id": "", "detail": "Spotify Cast app opende niet op tijd"}
 
                 transport_id = str(app["transportId"])
                 _write_framed(sock, SENDER_ID, transport_id, NS_CONNECTION, {"type": "CONNECT"})
@@ -587,11 +603,11 @@ class ChromecastController:
                     NS_SPOTIFY,
                     {
                         "type": "getInfo",
-                        "payload": {"remoteName": "Top 2000 Non-Stop", "deviceAPI_isGroup": False},
+                        "payload": {"remoteName": "Top 2000 Non-Stop", "deviceAPI_isGroup": False, "version": "2.7.1"},
                     },
                 )
 
-                # Wait briefly for getInfoResponse
+                discovered_dev_id = ""
                 deadline = time.monotonic() + 3.5
                 while time.monotonic() < deadline:
                     try:
@@ -602,7 +618,9 @@ class ChromecastController:
                         break
                     if msg["namespace"] == NS_SPOTIFY:
                         try:
-                            if json.loads(msg["payload_utf8"]).get("type") == "getInfoResponse":
+                            d = json.loads(msg["payload_utf8"])
+                            if d.get("type") == "getInfoResponse":
+                                discovered_dev_id = str((d.get("payload") or {}).get("deviceID") or "")
                                 break
                         except Exception:
                             pass
@@ -612,10 +630,10 @@ class ChromecastController:
                     SENDER_ID,
                     transport_id,
                     NS_SPOTIFY,
-                    {"type": "addUser", "payload": {"blob": access_token, "tokenType": "accesstoken"}},
+                    {"type": "addUser", "payload": {"blob": access_token, "tokenType": "accesstoken", "version": "2.7.1"}},
                 )
 
-                deadline = time.monotonic() + 4.5
+                deadline = time.monotonic() + 4.0
                 while time.monotonic() < deadline:
                     try:
                         msg = _read_framed(sock)
@@ -625,14 +643,43 @@ class ChromecastController:
                         break
                     if msg["namespace"] == NS_SPOTIFY:
                         try:
-                            t = json.loads(msg["payload_utf8"]).get("type")
+                            d = json.loads(msg["payload_utf8"])
+                            t = d.get("type")
                             if t == "addUserResponse":
-                                return True
+                                dev_id = str((d.get("payload") or {}).get("deviceID") or "") or discovered_dev_id
+                                return {"ok": True, "device_id": dev_id, "detail": "addUserResponse OK"}
                             if t == "addUserError":
-                                return False
+                                break
                         except Exception:
                             pass
-                return False
+
+                # Fallback: setCredentials
+                _write_framed(
+                    sock,
+                    SENDER_ID,
+                    transport_id,
+                    NS_SPOTIFY,
+                    {"type": "setCredentials", "credentials": access_token},
+                )
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    try:
+                        msg = _read_framed(sock)
+                    except socket.timeout:
+                        continue
+                    if not msg:
+                        break
+                    if msg["namespace"] == NS_SPOTIFY:
+                        try:
+                            d = json.loads(msg["payload_utf8"])
+                            t = str(d.get("type") or "")
+                            if t in ("setCredentialsResponse", "addUserResponse"):
+                                return {"ok": True, "device_id": discovered_dev_id, "detail": t}
+                            if "error" in t.lower():
+                                return {"ok": False, "device_id": discovered_dev_id, "detail": str(d)[:140]}
+                        except Exception:
+                            pass
+                return {"ok": False, "device_id": discovered_dev_id, "detail": "Geen bevestiging van Spotify Cast app"}
         except Exception as exc:
             logger.warning("Spotify Cast wake fout: %s", exc)
-            return False
+            return {"ok": False, "device_id": "", "detail": str(exc)}

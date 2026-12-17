@@ -2112,15 +2112,20 @@
 
     let devices = await refreshSpotifyConnectDevices();
     let target = matchCastSpotifyDevice(devices);
+    let wakeDevId = "";
 
     if (!target && host) {
-      await apiPost("/api/chromecast/wake-spotify", { host, port, access_token: token }).catch(() => {});
-      await new Promise((r) => setTimeout(r, 2200));
-      devices = await refreshSpotifyConnectDevices();
-      target = matchCastSpotifyDevice(devices);
+      const wakeRes = await apiPost("/api/chromecast/wake-spotify", { host, port, access_token: token }).catch(() => ({}));
+      wakeDevId = wakeRes?.device_id || "";
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await new Promise((r) => setTimeout(r, 1200));
+        devices = await refreshSpotifyConnectDevices();
+        target = (wakeDevId && devices.find((d) => d.id === wakeDevId)) || matchCastSpotifyDevice(devices);
+        if (target) break;
+      }
     }
 
-    const deviceId = target?.id || state.config.chromecast_spotify_device_id;
+    const deviceId = target?.id || wakeDevId || state.config.chromecast_spotify_device_id;
     if (!deviceId) {
       return {
         ok: false,
@@ -2135,10 +2140,26 @@
         ? { context_uri: playlistUri, offset: { uri: state.lastSpotifyTrackUri }, position_ms: state.lastSpotifyPositionMs || 0 }
         : { context_uri: playlistUri };
 
-      await spotifyApi(`/me/player/play?device_id=${devIdEnc}`, {
-        method: "PUT",
-        body: JSON.stringify(body),
-      });
+      try {
+        await spotifyApi(`/me/player/play?device_id=${devIdEnc}`, {
+          method: "PUT",
+          body: JSON.stringify(body),
+        });
+      } catch (playErr) {
+        if (playErr.status === 404) {
+          await spotifyApi("/me/player", {
+            method: "PUT",
+            body: JSON.stringify({ device_ids: [deviceId], play: false }),
+          }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 650));
+          await spotifyApi(`/me/player/play?device_id=${devIdEnc}`, {
+            method: "PUT",
+            body: JSON.stringify(body),
+          });
+        } else {
+          throw playErr;
+        }
+      }
       state.spotifyStartedPlaylistUri = playlistUri;
       try {
         await new Promise((r) => setTimeout(r, 300));

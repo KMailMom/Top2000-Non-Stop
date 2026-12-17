@@ -5,6 +5,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -21,6 +22,7 @@ class LocalStreamServer(
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private val clientPool = Executors.newCachedThreadPool()
+    private val activeClients = ConcurrentHashMap.newKeySet<Socket>()
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -49,12 +51,21 @@ class LocalStreamServer(
 
     fun stop() {
         running.set(false)
+        disconnectActiveClients()
         runCatching { serverSocket?.close() }
         serverSocket = null
         acceptThread = null
     }
 
+    /** Immediately close all active HTTP radio stream connections (e.g. when switching away from Radio 2). */
+    fun disconnectActiveClients() {
+        val snapshot = activeClients.toList()
+        activeClients.clear()
+        snapshot.forEach { sock -> runCatching { sock.close() } }
+    }
+
     private fun handleClient(socket: Socket) {
+        activeClients.add(socket)
         socket.use { s ->
             try {
                 s.soTimeout = 5000
@@ -103,6 +114,8 @@ class LocalStreamServer(
                 )
             } catch (_: Exception) {
                 // Client disconnected cleanly
+            } finally {
+                activeClients.remove(s)
             }
         }
     }

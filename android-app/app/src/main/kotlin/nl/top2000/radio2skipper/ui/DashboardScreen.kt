@@ -671,6 +671,36 @@ private fun PlayerHomeScreen(
 
             Spacer(Modifier.height(10.dp))
 
+            // Visible switch error banner (e.g. Chromecast / Spotify Connect feedback)
+            if (uiState.lastSwitchError.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF33151B))
+                        .border(1.dp, RadioRed.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
+                        .clickable { engine.clearSwitchError() }
+                        .padding(horizontal = 13.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = uiState.lastSwitchError,
+                        color = Color(0xFFFFD2D5),
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.5.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "✕",
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
             // Proactive 1-tap Spotify wake pill on Phone/Bluetooth before Spotify is primed
             if (uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH && !uiState.phoneSpotifyPrimed) {
                 Row(
