@@ -140,17 +140,48 @@ object NowPlayingFetcher {
         return "spotify:playlist:${match.groupValues[1]}"
     }
 
-    /** Reliably open Spotify (or a specific playlist inside Spotify) on Android 11+. */
-    fun openSpotifyApp(context: Context, playlistUrlOrUri: String = "") {
+    /**
+     * Reliably open Spotify (or a specific playlist inside Spotify) on Android 11+.
+     * When [autoPlay] is true, uses `spotify:playlist:<id>:play` so Spotify starts playback immediately
+     * without requiring the user to tap Play manually.
+     */
+    fun openSpotifyApp(context: Context, playlistUrlOrUri: String = "", autoPlay: Boolean = false) {
         val playlistUri = toSpotifyPlaylistUri(playlistUrlOrUri)
 
-        // 1. Try opening the chosen playlist directly inside the Spotify app
+        // 1. Try opening (and optionally auto-playing) the chosen playlist directly inside Spotify
         if (playlistUri != null) {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(playlistUri)).apply {
+            val targetUri = if (autoPlay) "$playlistUri:play" else playlistUri
+            val targeted = Intent(Intent.ACTION_VIEW, Uri.parse(targetUri)).apply {
+                setPackage("com.spotify.music")
+                putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
-                context.startActivity(intent)
+                context.startActivity(targeted)
+                if (autoPlay) {
+                    Toast.makeText(
+                        context,
+                        "Lijst start! Zet zo nodig 🔀 Shuffle aan en tik op Terug — wij pauzeren vanzelf.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return
+            } catch (_: ActivityNotFoundException) {
+            }
+
+            // Fallback without explicit package (e.g. Spotify Lite or alternate handler)
+            val generic = Intent(Intent.ACTION_VIEW, Uri.parse(targetUri)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(generic)
+                if (autoPlay) {
+                    Toast.makeText(
+                        context,
+                        "Lijst start! Zet zo nodig 🔀 Shuffle aan en tik op Terug — wij pauzeren vanzelf.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
                 return
             } catch (_: ActivityNotFoundException) {
             }

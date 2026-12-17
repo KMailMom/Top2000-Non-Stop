@@ -202,6 +202,7 @@ private fun PlayerHomeScreen(
     val context = LocalContext.current
     val isRadioMode = uiState.playbackMode == PlaybackMode.RADIO
     var showSpeakerSheet by remember { mutableStateOf(false) }
+    var showPreListenWakeDialog by remember { mutableStateOf(false) }
 
     val activeNowPlaying = if (isRadioMode) {
         uiState.radioNowPlaying
@@ -478,7 +479,7 @@ private fun PlayerHomeScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Tip: zet in Spotify → Apps en apparaten 'Apparaat-uitzendstatus' aan voor titel & Top 2000-notering.",
+                            text = "Optioneel: zet in Spotify → Instellingen → Afspelen 'Apparaatuitzendstatus' aan voor titel & notering.",
                             color = Color.White.copy(alpha = 0.84f),
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
@@ -532,8 +533,17 @@ private fun PlayerHomeScreen(
                         .clip(CircleShape)
                         .background(Color.White)
                         .clickable {
-                            if (uiState.isRunning) Radio2ForegroundService.stop(context)
-                            else Radio2ForegroundService.start(context)
+                            if (uiState.isRunning) {
+                                Radio2ForegroundService.stop(context)
+                            } else if (
+                                uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH &&
+                                !uiState.phoneSpotifyPrimed &&
+                                !uiState.phoneSpotifyWakeSkipped
+                            ) {
+                                showPreListenWakeDialog = true
+                            } else {
+                                Radio2ForegroundService.start(context)
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -655,6 +665,54 @@ private fun PlayerHomeScreen(
             }
 
             Spacer(Modifier.height(10.dp))
+
+            // Proactive 1-tap Spotify wake pill on Phone/Bluetooth before Spotify is primed
+            if (uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH && !uiState.phoneSpotifyPrimed) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SpotifyGreen.copy(alpha = 0.16f))
+                        .border(1.dp, SpotifyGreen.copy(alpha = 0.48f), RoundedCornerShape(14.dp))
+                        .clickable {
+                            engine.beginSpotifyWakeFlow(context, startRadioOnReturn = !uiState.isRunning)
+                        }
+                        .padding(horizontal = 13.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = SpotifyGreen,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Zet Spotify klaar voor reclame (1 tik)",
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Opent op shuffle • tik daarna op Terug (wij pauzeren vanzelf)",
+                            color = Color(0xFF9DF5BC),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = SpotifyGreen,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+            }
 
             // 7. SPOTIFY CONNECT-STYLE OUTPUT BAR (OPENS QUICK SPEAKER PICKER) + OPTIES BUTTON
             val activeOutputName = when (uiState.settings.outputMode) {
@@ -796,6 +854,61 @@ private fun PlayerHomeScreen(
         )
     }
 
+    if (showPreListenWakeDialog) {
+        AlertDialog(
+            onDismissRequest = { showPreListenWakeDialog = false },
+            containerColor = Color(0xFF141D27),
+            titleContentColor = Color.White,
+            textContentColor = Color.White.copy(alpha = 0.88f),
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Spotify eerst in 1 tik wakker maken?",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp,
+                )
+            },
+            text = {
+                Text(
+                    text = "Dan weet je zeker dat Spotify bij het eerste reclameblok automatisch overneemt:\n\n" +
+                        "1. Tik op de groene knop — jouw lijst start vanzelf\n" +
+                        "2. Controleer 1× dat 🔀 Shuffle aan staat\n" +
+                        "3. Tik op Terug — wij pauzeren Spotify vanzelf en starten direct Radio 2!",
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPreListenWakeDialog = false
+                        engine.beginSpotifyWakeFlow(context, startRadioOnReturn = true)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SpotifyGreen,
+                        contentColor = Color(0xFF041D0C),
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Zet Spotify klaar (1 tik)", fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        showPreListenWakeDialog = false
+                        engine.skipPhoneSpotifyWakePrompt()
+                        Radio2ForegroundService.start(context)
+                    },
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Start toch Radio 2", color = Color.White)
+                }
+            },
+        )
+    }
+
     if (uiState.spotifySleepingWarning) {
         AlertDialog(
             onDismissRequest = { engine.dismissSpotifySleepingWarning() },
@@ -812,7 +925,7 @@ private fun PlayerHomeScreen(
             },
             text = {
                 Text(
-                    text = "Er klinkt nu nog geen muziek omdat Spotify nog niet open staat. Open Spotify even handmatig en start je afspeellijst — daarna schakelt Top 2000 Non-Stop automatisch heen en weer.",
+                    text = "Android heeft Spotify op de achtergrond afgesloten. Tik op de groene knop om je lijst direct te starten — daarna schakelt Top 2000 Non-Stop weer automatisch terug naar Radio 2.",
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
                 )
@@ -820,8 +933,7 @@ private fun PlayerHomeScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        engine.dismissSpotifySleepingWarning()
-                        NowPlayingFetcher.openSpotifyApp(context, uiState.settings.phoneSpotifyPlaylistUrl)
+                        engine.beginSpotifyWakeFlow(context, startRadioOnReturn = false)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SpotifyGreen,
@@ -829,7 +941,7 @@ private fun PlayerHomeScreen(
                     ),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text("Open Spotify", fontWeight = FontWeight.ExtraBold)
+                    Text("Start Spotify nu (1 tik)", fontWeight = FontWeight.ExtraBold)
                 }
             },
             dismissButton = {
@@ -1631,23 +1743,27 @@ private fun OptionsScreen(
                                 DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine)
                             } else {
                                 Text(
-                                    "Start je afspeellijst even in Spotify (op shuffle) en zet hem op pauze. Tijdens reclame hervat en pauzeert Top 2000 Non-Stop Spotify automatisch.",
+                                    "Tik op de knop hieronder: jouw lijst start vanzelf in Spotify. Controleer 1× 🔀 Shuffle en tik op Terug — wij pauzeren Spotify automatisch!",
                                     color = TextMuted,
                                     fontSize = 13.sp,
                                     lineHeight = 18.sp,
                                 )
                                 Button(
-                                    onClick = { NowPlayingFetcher.openSpotifyApp(context, playlistUrlDraft) },
+                                    onClick = {
+                                        engine.beginSpotifyWakeFlow(context, startRadioOnReturn = false)
+                                    },
                                     colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color(0xFF041D0C)),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(18.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    val btnLabel = if (playlistUrlDraft.contains(AppSettings.DEFAULT_PLAYLIST_ID)) {
-                                        "Open 'Verdwenen uit de Top 2000' in Spotify"
+                                    val btnLabel = if (uiState.phoneSpotifyPrimed) {
+                                        "✓ Spotify staat klaar (opnieuw openen)"
+                                    } else if (playlistUrlDraft.contains(AppSettings.DEFAULT_PLAYLIST_ID)) {
+                                        "Zet 'Verdwenen uit de Top 2000' in 1 tik klaar"
                                     } else {
-                                        "Open gekozen afspeellijst in Spotify"
+                                        "Zet gekozen lijst in 1 tik klaar"
                                     }
                                     Text(btnLabel, fontWeight = FontWeight.ExtraBold)
                                 }
@@ -2114,25 +2230,31 @@ fun SpotifyBroadcastInstructionCard() {
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                "Live Spotify-titel & Top 2000-notering tonen",
+                "Live Spotify-titel & Top 2000-notering tonen (optioneel)",
                 color = TopGoldLight,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
             )
             Text(
-                "Wil je op het hoofdscherm zien welk Spotify-nummer speelt én wat de hoogste Top 2000-notering ooit was? Zet één schuifje aan in de Spotify-app:",
+                "Muziek werkt altijd zonder deze stap. Wil je op het hoofdscherm óók de albumhoes, titel en Top 2000-notering van Spotify zien?",
                 color = TextPrimary,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
             )
             Text(
-                "1. Open de Spotify-app en tik linksboven op je profielfoto\n" +
-                    "2. Ga naar Instellingen en privacy → Apps en apparaten\n" +
-                    "3. Zet 'Apparaat-uitzendstatus' (Device Broadcast Status) aan",
+                "1. Open Spotify en tik linksboven op je profielfoto\n" +
+                    "2. Ga naar Instellingen en privacy → Afspelen\n" +
+                    "3. Zet 'Apparaatuitzendstatus' (Device Broadcast Status) aan",
                 color = TopGoldLight,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 lineHeight = 19.sp,
+            )
+            Text(
+                "Staat dit schuifje er niet bij in jouw Spotify-versie? Dan heeft Spotify het in die versie verborgen — afspelen en reclame overslaan werken gewoon zonder.",
+                color = TextMuted,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
             )
         }
     }

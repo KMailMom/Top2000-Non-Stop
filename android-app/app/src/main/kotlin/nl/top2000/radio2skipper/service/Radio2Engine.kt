@@ -114,6 +114,9 @@ class Radio2Engine private constructor(private val appContext: Context) {
     private var pauseSecSilMs: Int = 0
     private val pauseWindow60s = ArrayDeque<Pair<Long, Int>>()
     private var spotPauses60s: Int = 0
+    @Volatile private var awaitingSpotifyWakeReturn: Boolean = false
+    @Volatile private var startRadioAfterSpotifyWake: Boolean = false
+    @Volatile private var spotifyBroadcastSeenDuringWake: Boolean = false
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
@@ -133,7 +136,8 @@ class Radio2Engine private constructor(private val appContext: Context) {
             val artist = intent.getStringExtra("artist")?.trim().orEmpty()
             val isPlayingBroadcast = intent.getBooleanExtra("playing", false)
             if (isPlayingBroadcast) {
-                _uiState.update { it.copy(spotifySleepingWarning = false) }
+                spotifyBroadcastSeenDuringWake = true
+                _uiState.update { it.copy(spotifySleepingWarning = false, phoneSpotifyPrimed = true) }
             }
             if (track.isNotBlank() || artist.isNotBlank()) {
                 val enriched = enrichWithTop2000(
@@ -656,6 +660,83 @@ class Radio2Engine private constructor(private val appContext: Context) {
         _uiState.update { it.copy(spotifySleepingWarning = false) }
     }
 
+    fun skipPhoneSpotifyWakePrompt() {
+        _uiState.update { it.copy(phoneSpotifyWakeSkipped = true) }
+    }
+
+    /**
+     * 1-tap wake-up flow for Phone/Bluetooth: opens the user's Spotify playlist with `:play` so it starts
+     * immediately. When the user presses Back to return to our app, [onAppResumed] automatically pauses
+     * Spotify (if in Radio mode) and optionally starts Radio 2 right away.
+     */
+    fun beginSpotifyWakeFlow(context: Context, startRadioOnReturn: Boolean) {
+        awaitingSpotifyWakeReturn = true
+        startRadioAfterSpotifyWake = startRadioOnReturn
+        spotifyBroadcastSeenDuringWake = false
+        _uiState.update { it.copy(spotifySleepingWarning = false) }
+        NowPlayingFetcher.openSpotifyApp(
+            context = context,
+            playlistUrlOrUri = _uiState.value.settings.phoneSpotifyPlaylistUrl,
+            autoPlay = true,
+        )
+    }
+
+    /** Called by MainActivity.onResume() to auto-pause Spotify when returning from our 1-tap wake flow. */
+    fun onAppResumed(context: Context) {
+        if (!awaitingSpotifyWakeReturn) return
+        val shouldStartRadio = startRadioAfterSpotifyWake
+        awaitingSpotifyWakeReturn = false
+        startRadioAfterSpotifyWake = false
+
+        scope.launch {
+            delay(180L)
+            val st = _uiState.value
+            val inMusicMode = st.isRunning && st.playbackMode != PlaybackMode.RADIO
+            val heardSpotify = phoneController.isExternalMusicPlaying() || spotifyBroadcastSeenDuringWake
+
+            if (inMusicMode) {
+                // Already in commercial / Spotify mode: let Spotify keep playing!
+                _uiState.update { it.copy(phoneSpotifyPrimed = true, spotifySleepingWarning = false) }
+                return@launch
+            }
+
+            // Pause Spotify automatically so user never has to tap Pause manually
+            phoneController.pauseExternalMusic()
+            _uiState.update {
+                it.copy(
+                    phoneSpotifyPrimed = true,
+                    phoneSpotifyWakeSkipped = false,
+                    spotifySleepingWarning = false,
+                )
+            }
+            addLog(
+                "info",
+                if (heardSpotify) "Spotify wakker gemaakt en automatisch gepauzeerd — klaar voor reclame"
+                else "Spotify geopend en gepauzeerd — klaar voor reclame",
+            )
+
+            if (shouldStartRadio && !_uiState.value.isRunning) {
+                delay(320L)
+                Radio2ForegroundService.start(context)
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(
+                        context,
+                        "✓ Spotify staat klaar! Radio 2 start nu.",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(
+                        context,
+                        "✓ Spotify staat klaar voor het eerste reclameblok!",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
+
     private fun cancelSpotifySleepCheck() {
         spotifyCheckJob?.cancel()
         spotifyCheckJob = null
@@ -678,9 +759,11 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 }
                 val playing = phoneController.isExternalMusicPlaying()
                 if (playing) {
-                    if (st.spotifySleepingWarning) {
-                        _uiState.update { it.copy(spotifySleepingWarning = false) }
-                        addLog("info", "Spotify speelt nu actief door op de achtergrond")
+                    if (st.spotifySleepingWarning || !st.phoneSpotifyPrimed) {
+                        _uiState.update { it.copy(spotifySleepingWarning = false, phoneSpotifyPrimed = true) }
+                        if (st.spotifySleepingWarning) {
+                            addLog("info", "Spotify speelt nu actief door op de achtergrond")
+                        }
                     }
                 } else if (!loggedWarning) {
                     loggedWarning = true

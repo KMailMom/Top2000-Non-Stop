@@ -48,6 +48,9 @@
     sdkReady: false,
     spotifyPlayer: null,
     spotifyDeviceId: null,
+    spotifyStatus: "disconnected", // "disconnected" | "connecting" | "ready" | "error"
+    spotifyErrorMessage: "",
+    spotifyModalTargetSub: "playlist",
     spotifyStartedPlaylistUri: null,
     spotifyPlaylists: [],
     spotifyUserName: "",
@@ -111,7 +114,19 @@
     connectLabel: document.getElementById("connectLabel"),
     connectDeviceName: document.getElementById("connectDeviceName"),
     btnOpenOptions: document.getElementById("btnOpenOptions"),
+    spotifyNoticeCard: document.getElementById("spotifyNoticeCard"),
+    spotifyNoticeTitle: document.getElementById("spotifyNoticeTitle"),
+    spotifyNoticeDesc: document.getElementById("spotifyNoticeDesc"),
+    btnSpotifyNoticeAction: document.getElementById("btnSpotifyNoticeAction"),
     secondaryRadioLine: document.getElementById("secondaryRadioLine"),
+
+    // Action Modal (Spotify not ready)
+    spotifyModalBackdrop: document.getElementById("spotifyModalBackdrop"),
+    spotifyModalTitle: document.getElementById("spotifyModalTitle"),
+    spotifyModalDesc: document.getElementById("spotifyModalDesc"),
+    spotifyModalSteps: document.getElementById("spotifyModalSteps"),
+    btnSpotifyModalClose: document.getElementById("btnSpotifyModalClose"),
+    btnSpotifyModalGo: document.getElementById("btnSpotifyModalGo"),
 
     // Speaker Sheet
     speakerSheetBackdrop: document.getElementById("speakerSheetBackdrop"),
@@ -201,6 +216,11 @@
     outroThresholdVal: document.getElementById("outroThresholdVal"),
 
     btnSpotifyHelp: document.getElementById("btnSpotifyHelp"),
+    chkStepHost: document.getElementById("chkStepHost"),
+    chkStepClientId: document.getElementById("chkStepClientId"),
+    chkStepLogin: document.getElementById("chkStepLogin"),
+    chkStepSdk: document.getElementById("chkStepSdk"),
+    spotifyErrorBox: document.getElementById("spotifyErrorBox"),
     redirectUriText: document.getElementById("redirectUriText"),
     spotifySetupBox: document.getElementById("spotifySetupBox"),
     spotifyConnectedBox: document.getElementById("spotifyConnectedBox"),
@@ -210,6 +230,7 @@
     spotifyGuide: document.getElementById("spotifyGuide"),
     btnCopyRedirect: document.getElementById("btnCopyRedirect"),
     spotifyUserLabel: document.getElementById("spotifyUserLabel"),
+    btnTestSpotify: document.getElementById("btnTestSpotify"),
     btnSpotifyLogout: document.getElementById("btnSpotifyLogout"),
     playlistSelect: document.getElementById("playlistSelect"),
     btnRefreshPlaylists: document.getElementById("btnRefreshPlaylists"),
@@ -518,8 +539,198 @@
       },
     });
     if (resp.status === 204) return null;
-    if (!resp.ok) throw new Error(`Spotify API (${resp.status}): ${await resp.text()}`);
+    if (!resp.ok) {
+      const txt = await resp.text();
+      const err = new Error(`Spotify API (${resp.status}): ${txt}`);
+      err.status = resp.status;
+      err.body = txt;
+      throw err;
+    }
     return resp.json();
+  }
+
+  function hasSpotifyTokens() {
+    return Boolean(localStorage.getItem("sp_access_token") || localStorage.getItem("sp_refresh_token"));
+  }
+
+  function setCheckStep(li, mode, dotText) {
+    if (!li) return;
+    li.classList.remove("ok", "warn");
+    if (mode === "ok") li.classList.add("ok");
+    else if (mode === "warn") li.classList.add("warn");
+    const dot = li.querySelector(".chk-dot");
+    if (dot) dot.textContent = dotText;
+  }
+
+  function renderSpotifyReadinessUi() {
+    const hostOk = window.location.hostname !== "localhost";
+    const hasCid = Boolean(getClientId());
+    const loggedIn = hasSpotifyTokens();
+    const sdkReady = Boolean(state.spotifyDeviceId);
+
+    setCheckStep(el.chkStepHost, hostOk ? "ok" : "warn", hostOk ? "✓" : "!");
+    setCheckStep(el.chkStepClientId, hasCid ? "ok" : "", hasCid ? "✓" : "2");
+    setCheckStep(el.chkStepLogin, loggedIn ? "ok" : "", loggedIn ? "✓" : "3");
+    if (sdkReady) {
+      setCheckStep(el.chkStepSdk, "ok", "✓");
+    } else if (state.spotifyStatus === "error") {
+      setCheckStep(el.chkStepSdk, "warn", "!");
+    } else if (loggedIn) {
+      setCheckStep(el.chkStepSdk, "warn", "…");
+    } else {
+      setCheckStep(el.chkStepSdk, "", "4");
+    }
+
+    if (el.spotifyErrorBox) {
+      if (state.spotifyErrorMessage) {
+        el.spotifyErrorBox.textContent = state.spotifyErrorMessage;
+        el.spotifyErrorBox.classList.remove("hidden");
+      } else {
+        el.spotifyErrorBox.classList.add("hidden");
+      }
+    }
+
+    if (!el.spotifyNoticeCard) return;
+    el.spotifyNoticeCard.classList.remove("is-error");
+
+    if (state.outputMode === "sonos") {
+      const hasSpeaker = Boolean(state.config.sonos_speaker_ip);
+      const hasFav = Boolean(state.config.sonos_favorite_title);
+      if (hasSpeaker && hasFav) {
+        el.spotifyNoticeCard.classList.add("hidden");
+        return;
+      }
+      el.spotifyNoticeCard.classList.remove("hidden");
+      if (!hasSpeaker) {
+        el.spotifyNoticeTitle.textContent = "Kies eerst een Sonos-kamer";
+        el.spotifyNoticeDesc.textContent = "De Spotify-app hoeft niet open te staan. Kies je Sonos-box in Instellingen.";
+        el.btnSpotifyNoticeAction.textContent = "Kies Sonos →";
+        el.btnSpotifyNoticeAction.dataset.targetSub = "speaker";
+      } else {
+        el.spotifyNoticeTitle.textContent = "Kies een Sonos Favoriet voor Spotify";
+        el.spotifyNoticeDesc.textContent = "Zet je Spotify-lijst in de Sonos-app bij Sonos Favorieten en selecteer hem hier.";
+        el.btnSpotifyNoticeAction.textContent = "Kies lijst →";
+        el.btnSpotifyNoticeAction.dataset.targetSub = "playlist";
+      }
+      return;
+    }
+
+    // Browser mode
+    if (sdkReady) {
+      el.spotifyNoticeCard.classList.add("hidden");
+      return;
+    }
+    el.spotifyNoticeCard.classList.remove("hidden");
+    if (!hostOk) {
+      el.spotifyNoticeCard.classList.add("is-error");
+      el.spotifyNoticeTitle.textContent = "Open via 127.0.0.1 voor Spotify";
+      el.spotifyNoticeDesc.textContent = "Spotify werkt niet op localhost. Klik op de knop bovenaan of open http://127.0.0.1:8000.";
+      el.btnSpotifyNoticeAction.textContent = "Open 127.0.0.1";
+      el.btnSpotifyNoticeAction.dataset.targetSub = "loopback";
+    } else if (state.spotifyStatus === "error") {
+      el.spotifyNoticeCard.classList.add("is-error");
+      el.spotifyNoticeTitle.textContent = "Spotify-koppeling heeft aandacht nodig";
+      el.spotifyNoticeDesc.textContent = state.spotifyErrorMessage || "Controleer je Spotify Premium-koppeling in Instellingen.";
+      el.btnSpotifyNoticeAction.textContent = "Bekijk →";
+      el.btnSpotifyNoticeAction.dataset.targetSub = "playlist";
+    } else if (state.spotifyStatus === "connecting") {
+      el.spotifyNoticeTitle.textContent = "Spotify browser-speler verbinden...";
+      el.spotifyNoticeDesc.textContent = "Een paar seconden geduld — zodra hij klaar is kun je direct afspelen.";
+      el.btnSpotifyNoticeAction.textContent = "Status →";
+      el.btnSpotifyNoticeAction.dataset.targetSub = "playlist";
+    } else {
+      el.spotifyNoticeTitle.textContent = "Spotify nog niet gekoppeld";
+      el.spotifyNoticeDesc.textContent = "Radio 2 speelt direct. Voor Spotify tijdens reclame log je 1× in met Premium (losse app hoeft niet open).";
+      el.btnSpotifyNoticeAction.textContent = "Koppel →";
+      el.btnSpotifyNoticeAction.dataset.targetSub = "playlist";
+    }
+  }
+
+  function showSpotifyModal({ title, desc, steps = [], targetSub = "playlist", ctaText = "Open instellingen →" }) {
+    state.spotifyModalTargetSub = targetSub;
+    el.spotifyModalTitle.textContent = title;
+    el.spotifyModalDesc.textContent = desc;
+    el.spotifyModalSteps.innerHTML = steps.map((s) => `<li>${s}</li>`).join("");
+    el.spotifyModalSteps.classList.toggle("hidden", !steps.length);
+    el.btnSpotifyModalGo.textContent = ctaText;
+    el.spotifyModalBackdrop.classList.remove("hidden");
+  }
+
+  function closeSpotifyModal() {
+    el.spotifyModalBackdrop.classList.add("hidden");
+  }
+
+  function showSpotifyNotReadyModal(customError = "") {
+    if (state.outputMode === "sonos") {
+      if (!state.config.sonos_speaker_ip) {
+        showSpotifyModal({
+          title: "Kies eerst een Sonos-kamer",
+          desc: "Je hebt Sonos als geluidsoutput gekozen, maar er is nog geen Sonos-speaker geselecteerd. De Spotify-app hoeft niet open te staan.",
+          steps: [
+            "Klik hieronder op <strong>Kies Sonos-kamer</strong>.",
+            "Klik op <strong>Zoek boxen</strong> en selecteer je kamer.",
+            "Kies daarna bij <em>Spotify-afspeellijst</em> jouw Sonos Favoriet.",
+          ],
+          targetSub: "speaker",
+          ctaText: "Kies Sonos-kamer →",
+        });
+      } else {
+        showSpotifyModal({
+          title: "Kies een Sonos Favoriet voor Spotify",
+          desc: "Sonos speelt Spotify zelfstandig af via Sonos Favorieten (je hoeft de Spotify-app niet open te laten staan en hebt geen Client ID nodig).",
+          steps: [
+            "Open de Sonos-app en sla je Spotify-afspeellijst 1× op bij <strong>Sonos Favorieten</strong>.",
+            "Klik hieronder op <strong>Kies Sonos Favoriet</strong> en druk op <strong>Vernieuw</strong>.",
+            "Selecteer je afspeellijst — daarna werkt Spotify direct op Play!",
+          ],
+          targetSub: "playlist",
+          ctaText: "Kies Sonos Favoriet →",
+        });
+      }
+      return;
+    }
+
+    if (window.location.hostname === "localhost") {
+      showSpotifyModal({
+        title: "Open eerst via 127.0.0.1:8000",
+        desc: "Spotify blokkeert inloggen en afspelen op het adres 'localhost'. Via 127.0.0.1 werkt het direct.",
+        steps: [
+          "Klik hieronder om de pagina op <strong>http://127.0.0.1:8000</strong> te openen.",
+          "Koppel daar eenmalig je Spotify Premium account.",
+        ],
+        targetSub: "loopback",
+        ctaText: "Open 127.0.0.1:8000 →",
+      });
+      return;
+    }
+
+    if (customError || state.spotifyErrorMessage) {
+      const msg = customError || state.spotifyErrorMessage;
+      showSpotifyModal({
+        title: "Spotify kon nog niet starten",
+        desc: msg,
+        steps: [
+          "Controleer dat je bent ingelogd met een <strong>Spotify Premium</strong>-account.",
+          "Zorg dat in Chrome/Edge <strong>Beveiligde inhoud (DRM)</strong> aan staat voor deze pagina.",
+          "De losse Spotify-app op je pc hoeft <strong>niet</strong> open te staan; muziek speelt direct in dit tabblad.",
+        ],
+        targetSub: "playlist",
+        ctaText: "Naar Spotify-instellingen →",
+      });
+      return;
+    }
+
+    showSpotifyModal({
+      title: "Koppel eerst Spotify (1 minuut)",
+      desc: "Radio 2 speelt direct, maar om muziek van Spotify af te spelen in deze browser moet je eenmalig inloggen. De losse Spotify-app op je pc hoeft hiervoor NIET open te staan.",
+      steps: [
+        "Open <strong>Instellingen → Spotify-afspeellijst</strong> via de knop hieronder.",
+        "Vul 1× je gratis <strong>Spotify Client ID</strong> in (het korte stappenplan staat er direct onder).",
+        "Klik op <strong>Koppel met Spotify Premium</strong> — daarna werkt Play direct in dit tabblad!",
+      ],
+      targetSub: "playlist",
+      ctaText: "Koppel Spotify nu →",
+    });
   }
 
   // ---------- Spotify Web Playback SDK ----------
@@ -537,18 +748,37 @@
 
     el.spotifySetupBox.classList.add("hidden");
     el.spotifyConnectedBox.classList.remove("hidden");
+    state.spotifyErrorMessage = "";
 
     try {
       const me = await spotifyApi("/me");
       const name = me.display_name || me.email || "Spotify-gebruiker";
       state.spotifyUserName = name;
       el.spotifyUserLabel.textContent = me.product === "premium" ? `Ingelogd als ${name} (Premium)` : `Ingelogd als ${name}`;
+      if (me.product && me.product !== "premium") {
+        state.spotifyStatus = "error";
+        state.spotifyErrorMessage = "Spotify staat browser-afspelen alleen toe met Spotify Premium. Voor Sonos heb je deze browser-koppeling niet nodig.";
+        setSpotifyPill("Spotify: Premium nodig", "warn");
+        renderSpotifyReadinessUi();
+      }
     } catch (_) {}
 
     await loadSpotifyPlaylists();
-    if (!state.sdkReady || !window.Spotify || state.spotifyPlayer) return;
+    if (!state.sdkReady || !window.Spotify) {
+      state.spotifyStatus = "connecting";
+      setSpotifyPill("Spotify: SDK laden...", "warn");
+      renderSpotifyReadinessUi();
+      return;
+    }
+    if (state.spotifyPlayer) {
+      renderSpotifyReadinessUi();
+      return;
+    }
 
+    state.spotifyStatus = "connecting";
     setSpotifyPill("Spotify: speler verbinden...", "warn");
+    renderSpotifyReadinessUi();
+
     const player = new window.Spotify.Player({
       name: "Top 2000 Non-Stop",
       getOAuthToken: async (cb) => {
@@ -560,13 +790,45 @@
 
     player.addListener("ready", ({ device_id }) => {
       state.spotifyDeviceId = device_id;
+      state.spotifyStatus = "ready";
+      state.spotifyErrorMessage = "";
       setSpotifyPill("Spotify: klaar (Premium)", "live");
       if (state.spotifyUserName) el.spotifyUserLabel.textContent = `Ingelogd als ${state.spotifyUserName} (Premium)`;
+      renderSpotifyReadinessUi();
+      renderPlayerHero();
     });
-    player.addListener("not_ready", () => { state.spotifyDeviceId = null; setSpotifyPill("Spotify: offline", "warn"); });
-    player.addListener("initialization_error", () => setSpotifyPill("Spotify: init-fout", "warn"));
-    player.addListener("authentication_error", () => setSpotifyPill("Spotify: opnieuw inloggen", "warn"));
-    player.addListener("account_error", () => setSpotifyPill("Spotify: Premium nodig", "warn"));
+    player.addListener("not_ready", () => {
+      state.spotifyDeviceId = null;
+      state.spotifyStatus = "error";
+      state.spotifyErrorMessage = "Spotify browser-speler is offline gegaan. Ververs de pagina om opnieuw te verbinden.";
+      setSpotifyPill("Spotify: offline", "warn");
+      renderSpotifyReadinessUi();
+      renderPlayerHero();
+    });
+    player.addListener("initialization_error", ({ message }) => {
+      state.spotifyDeviceId = null;
+      state.spotifyStatus = "error";
+      state.spotifyErrorMessage = `Browser blokkeert de Spotify-speler (${message || "DRM/EME fout"}). Zet 'Beveiligde inhoud (DRM)' aan in Chrome/Edge en gebruik http://127.0.0.1:8000.`;
+      setSpotifyPill("Spotify: browser blokkeert DRM", "warn");
+      renderSpotifyReadinessUi();
+      renderPlayerHero();
+    });
+    player.addListener("authentication_error", () => {
+      state.spotifyDeviceId = null;
+      state.spotifyStatus = "error";
+      state.spotifyErrorMessage = "Je Spotify-sessie is verlopen. Klik op Uitloggen en koppel opnieuw met Spotify Premium.";
+      setSpotifyPill("Spotify: opnieuw inloggen", "warn");
+      renderSpotifyReadinessUi();
+      renderPlayerHero();
+    });
+    player.addListener("account_error", () => {
+      state.spotifyDeviceId = null;
+      state.spotifyStatus = "error";
+      state.spotifyErrorMessage = "Spotify Premium is vereist om rechtstreeks in de browser af te spelen.";
+      setSpotifyPill("Spotify: Premium nodig", "warn");
+      renderSpotifyReadinessUi();
+      renderPlayerHero();
+    });
 
     player.addListener("player_state_changed", async (ps) => {
       if (!ps || !ps.track_window || !ps.track_window.current_track) return;
@@ -600,14 +862,76 @@
   }
 
   function updateSpotifyUiDisconnected() {
+    state.spotifyStatus = "disconnected";
+    state.spotifyDeviceId = null;
+    state.spotifyErrorMessage = "";
     el.spotifySetupBox.classList.remove("hidden");
     el.spotifyConnectedBox.classList.add("hidden");
     setSpotifyPill("Spotify: niet gekoppeld", "muted");
+    renderSpotifyReadinessUi();
   }
 
   function setSpotifyPill(text, style) {
     el.spotifyPill.textContent = text;
     el.spotifyPill.className = `pill pill-${style}`;
+  }
+
+  async function waitForSpotifyDevice(timeoutMs = 4500) {
+    if (state.spotifyDeviceId) return true;
+    if (state.spotifyStatus !== "connecting") return false;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (state.spotifyDeviceId) return true;
+      if (state.spotifyStatus !== "connecting") return false;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return Boolean(state.spotifyDeviceId);
+  }
+
+  async function playSpotifyContext(playlistUri, extraBody = {}) {
+    const devId = encodeURIComponent(state.spotifyDeviceId);
+    const sendPlay = (payload) =>
+      spotifyApi(`/me/player/play?device_id=${devId}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+
+    try {
+      await sendPlay({ context_uri: playlistUri, ...extraBody });
+    } catch (err) {
+      if (err.status === 404) {
+        await spotifyApi("/me/player", {
+          method: "PUT",
+          body: JSON.stringify({ device_ids: [state.spotifyDeviceId], play: false }),
+        }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 450));
+        await sendPlay({ context_uri: playlistUri, ...extraBody });
+      } else if (err.status === 400 && extraBody.offset) {
+        await sendPlay({ context_uri: playlistUri });
+      } else {
+        throw err;
+      }
+    }
+
+    // Shuffle is best-effort and must never break playback
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await spotifyApi(`/me/player/shuffle?state=true&device_id=${devId}`, { method: "PUT" });
+    } catch (_) {}
+  }
+
+  function formatSpotifyPlayError(err) {
+    const raw = String(err?.message || err || "");
+    if (err?.status === 403 || raw.includes("PREMIUM_REQUIRED")) {
+      return "Spotify weigert afspelen (403). Controleer of je account Spotify Premium heeft en of je eigen Client ID goed staat in de Spotify Developer Dashboard.";
+    }
+    if (err?.status === 401) {
+      return "Je Spotify-sessie is verlopen (401). Log opnieuw in via Instellingen → Spotify-afspeellijst.";
+    }
+    if (err?.status === 404) {
+      return "De Spotify browser-speler werd niet gevonden (404). Ververs de pagina en klik opnieuw op Play.";
+    }
+    return `Spotify kon niet starten: ${raw}`;
   }
 
   async function loadSpotifyPlaylists() {
@@ -645,7 +969,15 @@
   }
 
   async function startOrResumeSpotifyPlayback(newTrack = true) {
-    if (!state.spotifyPlayer || !state.spotifyDeviceId) return;
+    if (!state.spotifyDeviceId) {
+      const ready = await waitForSpotifyDevice(4500);
+      if (!ready || !state.spotifyPlayer || !state.spotifyDeviceId) {
+        return {
+          ok: false,
+          error: state.spotifyErrorMessage || "Spotify is nog niet gekoppeld aan deze browser.",
+        };
+      }
+    }
     const playlistUri = el.playlistSelect.value || state.config.spotify_playlist_uri || DEFAULT_PLAYLIST_URI;
     try { await state.spotifyPlayer.setVolume(0.001); } catch (_) {}
 
@@ -660,54 +992,50 @@
             total = plMeta?.total || 0;
           } catch (_) {}
         }
-        const upper = total > 1 ? Math.min(total, 200) : 50;
-        await spotifyApi(`/me/player/play?device_id=${encodeURIComponent(state.spotifyDeviceId)}`, {
-          method: "PUT",
-          body: JSON.stringify({ context_uri: playlistUri, offset: { position: Math.floor(Math.random() * upper) } }),
-        });
-        await new Promise((r) => setTimeout(r, 450));
-        await spotifyApi(`/me/player/shuffle?state=true&device_id=${encodeURIComponent(state.spotifyDeviceId)}`, { method: "PUT" });
+        const extra = total > 1 ? { offset: { position: Math.floor(Math.random() * Math.min(total, 200)) } } : {};
+        await playSpotifyContext(playlistUri, extra);
         state.spotifyStartedPlaylistUri = playlistUri;
-        return;
+        state.spotifyErrorMessage = "";
+        renderSpotifyReadinessUi();
+        return { ok: true };
       }
 
       if (newTrack) {
         try {
           await state.spotifyPlayer.resume();
           await state.spotifyPlayer.nextTrack();
-          return;
+          return { ok: true };
         } catch (_) {}
       } else {
         try {
           await state.spotifyPlayer.resume();
           await new Promise((r) => setTimeout(r, 350));
           const cur = await state.spotifyPlayer.getCurrentState();
-          if (cur && !cur.paused) return;
+          if (cur && !cur.paused) return { ok: true };
         } catch (_) {}
 
         if (playlistUri && state.lastSpotifyTrackUri) {
-          await spotifyApi(`/me/player/play?device_id=${encodeURIComponent(state.spotifyDeviceId)}`, {
-            method: "PUT",
-            body: JSON.stringify({
-              context_uri: playlistUri,
-              offset: { uri: state.lastSpotifyTrackUri },
-              position_ms: state.lastSpotifyPositionMs || 0,
-            }),
+          await playSpotifyContext(playlistUri, {
+            offset: { uri: state.lastSpotifyTrackUri },
+            position_ms: state.lastSpotifyPositionMs || 0,
           });
-          await spotifyApi(`/me/player/shuffle?state=true&device_id=${encodeURIComponent(state.spotifyDeviceId)}`, { method: "PUT" });
-          return;
+          return { ok: true };
         }
       }
 
       if (playlistUri) {
-        await spotifyApi(`/me/player/play?device_id=${encodeURIComponent(state.spotifyDeviceId)}`, {
-          method: "PUT",
-          body: JSON.stringify({ context_uri: playlistUri }),
-        });
-        await spotifyApi(`/me/player/shuffle?state=true&device_id=${encodeURIComponent(state.spotifyDeviceId)}`, { method: "PUT" });
+        await playSpotifyContext(playlistUri);
         state.spotifyStartedPlaylistUri = playlistUri;
       }
-    } catch (_) {}
+      state.spotifyErrorMessage = "";
+      renderSpotifyReadinessUi();
+      return { ok: true };
+    } catch (err) {
+      const msg = formatSpotifyPlayError(err);
+      state.spotifyErrorMessage = msg;
+      renderSpotifyReadinessUi();
+      return { ok: false, error: msg };
+    }
   }
 
   async function pauseSpotifyPlayback() {
@@ -760,8 +1088,17 @@
     const run = async () => {
       state.fadeDelayTimer = null;
       if (toSpotify) {
-        await startOrResumeSpotifyPlayback(newTrack);
-        animateCrossfade(true, crossfadeMs);
+        const res = await startOrResumeSpotifyPlayback(newTrack);
+        if (res && res.ok) {
+          animateCrossfade(true, crossfadeMs);
+        } else if (targetMode === "manual_spotify") {
+          showSpotifyNotReadyModal(res?.error || "");
+          await apiPost("/api/mode", { mode: "radio" }).catch(() => {});
+        } else {
+          // Automatic commercial switch while Spotify isn't connected yet
+          animateCrossfade(true, crossfadeMs);
+          renderSpotifyReadinessUi();
+        }
       } else {
         ensureRadioPlaying();
         animateCrossfade(false, crossfadeMs, () => pauseSpotifyPlayback());
@@ -790,28 +1127,43 @@
   }
 
   async function startBrowserAudio() {
-    state.listening = true;
+    const isSpotifyMode = !isRadioMode();
+    if (isSpotifyMode && !state.spotifyDeviceId && state.spotifyStatus !== "connecting") {
+      showSpotifyNotReadyModal();
+      return;
+    }
+
     if (state.spotifyPlayer && typeof state.spotifyPlayer.activateElement === "function") {
       try { await state.spotifyPlayer.activateElement(); } catch (_) {}
     }
+
+    state.listening = true;
     el.radioAudio.src = `/api/radio-stream?t=${Date.now()}`;
-    const isSpotifyMode = !isRadioMode();
     applyVolumes(isSpotifyMode ? 0 : state.radioVolumeTarget, 0);
     try { await el.radioAudio.play(); } catch (_) {}
     if (isSpotifyMode) {
-      await startOrResumeSpotifyPlayback(false);
-      animateCrossfade(true, 1000);
+      const res = await startOrResumeSpotifyPlayback(false);
+      if (res && res.ok) {
+        animateCrossfade(true, 1000);
+      } else {
+        await stopBrowserAudio();
+        showSpotifyNotReadyModal(res?.error || "");
+      }
     }
   }
 
   async function toggleListening() {
     if (state.outputMode === "sonos") {
+      if (!state.sonosActive && (!state.config.sonos_speaker_ip || (!isRadioMode() && !state.config.sonos_favorite_title))) {
+        showSpotifyNotReadyModal();
+        return;
+      }
       el.btnStartStop.disabled = true;
       try {
         if (!state.sonosActive) { await apiPost("/api/sonos/start"); state.sonosActive = true; }
         else { await apiPost("/api/sonos/stop"); state.sonosActive = false; }
       } catch (err) {
-        alert(`Kon Sonos niet bedienen: ${err.message}`);
+        showSpotifyNotReadyModal(`Kon Sonos niet bedienen: ${err.message}`);
       } finally {
         el.btnStartStop.disabled = false;
         renderPlayerHero();
@@ -1207,10 +1559,12 @@
 
     if (s === 2) {
       if (state.outputMode === "sonos") {
-        el.setupMusicHint.textContent = "Zet deze Spotify-lijst in de Sonos-app bij 'Sonos Favorieten' en kies je Sonos-kamer.";
+        el.setupMusicHint.innerHTML =
+          "<strong>Spotify-app hoeft niet open te staan.</strong> Zet deze lijst in de Sonos-app 1× bij <em>Sonos Favorieten</em> (geen Client ID nodig) en kies hier je Sonos-kamer.";
         el.btnSetupOpenMusicConfig.textContent = "Sonos-kamer & favoriet kiezen →";
       } else {
-        el.setupMusicHint.textContent = "Koppel je Spotify Premium account in Instellingen (of kies een andere afspeellijst).";
+        el.setupMusicHint.innerHTML =
+          "<strong>Spotify-app hoeft niet open te staan.</strong> De muziek speelt direct in deze browser — log daarvoor 1× in met <em>Spotify Premium</em> (eigen gratis Client ID).";
         el.btnSetupOpenMusicConfig.textContent = "Koppel Spotify Premium →";
       }
     }
@@ -1454,6 +1808,7 @@
     el.btnOptPickSonos.classList.toggle("hidden", isPublicWeb);
     applyOutputModeUi(isPublicWeb ? "browser" : cfg.output_mode || "browser", false);
     updateSettingsSummaries();
+    renderSpotifyReadinessUi();
   }
 
   function applyOutputModeUi(mode, autoScan = true) {
@@ -1469,6 +1824,7 @@
       if (autoScan && !state.sonosScannedOnce) discoverSonosSpeakers();
     }
     updateSettingsSummaries();
+    renderSpotifyReadinessUi();
     renderPlayerHero();
   }
 
@@ -1706,11 +2062,49 @@
 
   // ---------- Event Listeners ----------
   el.btnSegRadio.addEventListener("click", async () => { if (!isRadioMode()) await apiPost("/api/mode", { mode: "radio" }); });
-  el.btnSegSpotify.addEventListener("click", async () => { if (isRadioMode()) await apiPost("/api/mode", { mode: "manual_spotify" }); });
+  el.btnSegSpotify.addEventListener("click", async () => {
+    if (!isRadioMode()) return;
+    if (state.outputMode === "browser") {
+      if (state.spotifyPlayer && typeof state.spotifyPlayer.activateElement === "function") {
+        state.spotifyPlayer.activateElement().catch(() => {});
+      }
+      if (!state.spotifyDeviceId && state.spotifyStatus !== "connecting") {
+        showSpotifyNotReadyModal();
+        return;
+      }
+    } else if (state.outputMode === "sonos" && (!state.config.sonos_speaker_ip || !state.config.sonos_favorite_title)) {
+      showSpotifyNotReadyModal();
+      return;
+    }
+    await apiPost("/api/mode", { mode: "manual_spotify" });
+  });
   el.btnStartStop.addEventListener("click", toggleListening);
   el.btnNextTrack.addEventListener("click", handleNextTrack);
   el.btnPrevTrack.addEventListener("click", handlePrevTrack);
   el.btnOpenTop2000.addEventListener("click", openTop2000Overlay);
+
+  el.btnSpotifyNoticeAction.addEventListener("click", () => {
+    const target = el.btnSpotifyNoticeAction.dataset.targetSub || "playlist";
+    if (target === "loopback") {
+      const port = window.location.port || "8000";
+      window.location.href = `http://127.0.0.1:${port}${window.location.pathname}${window.location.search}`;
+      return;
+    }
+    openOptionsOverlay(target);
+  });
+
+  el.btnSpotifyModalClose.addEventListener("click", closeSpotifyModal);
+  el.spotifyModalBackdrop.addEventListener("click", (e) => { if (e.target === el.spotifyModalBackdrop) closeSpotifyModal(); });
+  el.btnSpotifyModalGo.addEventListener("click", () => {
+    const target = state.spotifyModalTargetSub || "playlist";
+    closeSpotifyModal();
+    if (target === "loopback") {
+      const port = window.location.port || "8000";
+      window.location.href = `http://127.0.0.1:${port}${window.location.pathname}${window.location.search}`;
+      return;
+    }
+    openOptionsOverlay(target);
+  });
 
   // Top 2000 overlay listeners
   el.btnCloseTop2000.addEventListener("click", closeTop2000Overlay);
@@ -1828,7 +2222,8 @@
   // Escape key closes overlays cleanly
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (!el.speakerSheetBackdrop.classList.contains("hidden")) closeSpeakerSheet();
+    if (!el.spotifyModalBackdrop.classList.contains("hidden")) closeSpotifyModal();
+    else if (!el.speakerSheetBackdrop.classList.contains("hidden")) closeSpeakerSheet();
     else if (!el.top2000Overlay.classList.contains("hidden")) closeTop2000Overlay();
     else if (!el.setupOverlay.classList.contains("hidden")) finishSetupOverlay();
     else if (!el.optionsOverlay.classList.contains("hidden")) {
@@ -1927,6 +2322,7 @@
     await apiPost("/api/config", { sonos_favorite_title: title });
     state.config.sonos_favorite_title = title;
     updateSettingsSummaries();
+    renderSpotifyReadinessUi();
     renderPlayerHero();
   });
   el.chkSonosDelayed.addEventListener("change", () => apiPost("/api/config", { sonos_use_delayed_stream: el.chkSonosDelayed.checked }));
@@ -1947,14 +2343,39 @@
     el.btnCopyRedirect.textContent = "Gekopieerd!";
     setTimeout(() => (el.btnCopyRedirect.textContent = "Kopieer"), 1500);
   });
+  el.spotifyClientId.addEventListener("input", renderSpotifyReadinessUi);
   el.btnSaveClientId.addEventListener("click", async () => {
     const cid = el.spotifyClientId.value.trim();
     localStorage.setItem("sp_client_id", cid);
     await apiPost("/api/config", { spotify_client_id: cid });
+    state.config.spotify_client_id = cid;
+    renderSpotifyReadinessUi();
     el.btnSaveClientId.textContent = "✓ Opgeslagen";
     setTimeout(() => (el.btnSaveClientId.textContent = "Opslaan"), 1500);
   });
   el.btnSpotifyLogin.addEventListener("click", startSpotifyLogin);
+  el.btnTestSpotify.addEventListener("click", async () => {
+    if (state.spotifyPlayer && typeof state.spotifyPlayer.activateElement === "function") {
+      state.spotifyPlayer.activateElement().catch(() => {});
+    }
+    if (!state.spotifyDeviceId && state.spotifyStatus !== "connecting") {
+      showSpotifyNotReadyModal();
+      return;
+    }
+    closeOptionsOverlay();
+    if (isRadioMode()) {
+      await apiPost("/api/mode", { mode: "manual_spotify" }).catch(() => {});
+      state.mode = "manual_spotify";
+      if (!state.listening) await startBrowserAudio();
+    } else if (!state.listening) {
+      await startBrowserAudio();
+    } else {
+      const res = await startOrResumeSpotifyPlayback(false);
+      if (res && res.ok) animateCrossfade(true, 600);
+      else showSpotifyNotReadyModal(res?.error || "");
+    }
+    renderPlayerHero();
+  });
   el.btnSpotifyLogout.addEventListener("click", () => {
     clearTokens();
     if (state.spotifyPlayer) { state.spotifyPlayer.disconnect(); state.spotifyPlayer = null; state.spotifyDeviceId = null; }
@@ -1993,6 +2414,7 @@
     await handleSpotifyCallbackIfPresent();
     connectWebSocket();
     await initSpotifyPlayerIfLoggedIn();
+    renderSpotifyReadinessUi();
     renderPlayerHero();
 
     // Show Setup C automatically on very first visit

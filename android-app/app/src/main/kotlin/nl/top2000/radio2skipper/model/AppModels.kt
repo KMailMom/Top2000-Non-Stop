@@ -175,5 +175,7 @@ data class RadioUiState(
     val radioNowPlaying: NowPlayingInfo = NowPlayingInfo(),
     val musicNowPlaying: NowPlayingInfo = NowPlayingInfo(),
     val spotifySleepingWarning: Boolean = false,
+    val phoneSpotifyPrimed: Boolean = false,
+    val phoneSpotifyWakeSkipped: Boolean = false,
     val settings: AppSettings = AppSettings(),
 )

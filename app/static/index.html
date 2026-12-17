@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Top 2000 Non-Stop — NPO Radio 2</title>
-  <link rel="icon" type="image/png" href="/static/logo.png?v=8" />
-  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <link rel="icon" type="image/png" href="/static/logo.png?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
 </head>
 <body class="mode-radio">
   <div id="ambientBackdrop" class="ambient-backdrop"></div>
@@ -139,6 +139,15 @@
             <line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="#0d141c"/>
           </svg>
         </button>
+      </div>
+
+      <!-- Inline Spotify/Sonos readiness callout (auto-hides once ready) -->
+      <div id="spotifyNoticeCard" class="spotify-notice-card hidden" role="status">
+        <div class="spotify-notice-text">
+          <strong id="spotifyNoticeTitle">Spotify nog niet gekoppeld</strong>
+          <span id="spotifyNoticeDesc">Radio 2 werkt direct. Koppel eenmalig Spotify Premium om muziek te horen tijdens reclame.</span>
+        </div>
+        <button id="btnSpotifyNoticeAction" class="btn btn-xs btn-primary" type="button">Instellen →</button>
       </div>
 
       <!-- Fixed-height bottom secondary Radio 2 line -->
@@ -299,8 +308,17 @@
 
       <!-- SUBPAGE 1: PLAYLIST & SPOTIFY -->
       <div id="optSubPlaylist" class="settings-b-stack hidden">
+        <div class="howto-box">
+          <div class="howto-title">Hoe werkt Spotify in de web-app?</div>
+          <p><strong>Moet de Spotify-app op je pc open staan?</strong> <strong>Nee!</strong> In <em>Deze pc (Browser)</em> speelt Spotify rechtstreeks in dit browsertabblad (via Spotify Premium). Op <em>Sonos</em> haalt je speaker de lijst zelf op via Sonos Favorieten.</p>
+          <p><strong>Wat moet jij eenmalig doen?</strong><br/>
+            • <strong>Op deze pc (Browser):</strong> open via <code>http://127.0.0.1:8000</code>, vul 1× je gratis Spotify Client ID in, log in met Spotify Premium en laat dit tabblad open staan.<br/>
+            • <strong>Op Sonos (Wi-Fi):</strong> géén Client ID nodig! Zet je afspeellijst in de Sonos-app bij <em>Sonos Favorieten</em> en kies hem hieronder.
+          </p>
+        </div>
+
         <div class="playlist-showcase-card">
-          <img src="/static/default_playlist_cover.jpg?v=8" alt="Verdwenen uit de Top 2000" class="showcase-cover" />
+          <img src="/static/default_playlist_cover.jpg?v=9" alt="Verdwenen uit de Top 2000" class="showcase-cover" />
           <div class="showcase-meta">
             <span class="kicker-gold">AANBEVOLEN LIJST</span>
             <strong>Verdwenen uit de Top 2000 (2026)</strong>
@@ -311,11 +329,20 @@
         <section class="card" id="spotifyCard">
           <div class="card-header">
             <div>
-              <h3>Spotify (Deze pc)</h3>
-              <p class="card-desc">Jouw muziek tijdens reclame in deze browser (automatisch op shuffle).</p>
+              <h3>Spotify (Deze pc — Browser)</h3>
+              <p class="card-desc">Speelt tijdens reclame rechtstreeks in deze browser op shuffle. De losse Spotify-app hoeft niet open te staan.</p>
             </div>
             <button id="btnSpotifyHelp" class="btn btn-sm btn-outline" type="button">Hulp</button>
           </div>
+
+          <ul id="spotifyChecklist" class="spotify-checklist">
+            <li id="chkStepHost"><span class="chk-dot">1</span><span>Geopend via <code>http://127.0.0.1:8000</code></span></li>
+            <li id="chkStepClientId"><span class="chk-dot">2</span><span>Eigen gratis Spotify Client ID ingevuld</span></li>
+            <li id="chkStepLogin"><span class="chk-dot">3</span><span>Ingelogd met Spotify Premium</span></li>
+            <li id="chkStepSdk"><span class="chk-dot">4</span><span>Spotify browser-speler verbonden &amp; klaar</span></li>
+          </ul>
+
+          <div id="spotifyErrorBox" class="error-box hidden"></div>
 
           <div id="spotifySetupBox" class="spotify-setup">
             <div class="input-row">
@@ -325,16 +352,16 @@
                 <button id="btnSaveClientId" class="btn btn-secondary" type="button">Opslaan</button>
               </div>
             </div>
-            <div class="setup-actions">
+            <div class="setup-actions" style="margin-top: 10px;">
               <button id="btnSpotifyLogin" class="btn btn-spotify" type="button">Koppel met Spotify Premium</button>
             </div>
-            <details id="spotifyGuide" class="guide-box" open>
-              <summary><strong>Eenmalige installatie (~1 min): eigen gratis Spotify Client ID</strong></summary>
+            <details id="spotifyGuide" class="guide-box" open style="margin-top: 10px;">
+              <summary><strong>Eenmalig stappenplan (~1 min): eigen gratis Spotify Client ID</strong></summary>
               <p class="card-desc" style="margin: 8px 0 10px;">
-                Met je eigen gratis Client ID werkt alles direct op jouw Spotify Premium-account. <em>Gebruik je Sonos? Dan heb je dit niet nodig!</em>
+                Met je eigen gratis Client ID speelt Spotify direct in deze browser op jouw Premium-account. <em>Gebruik je Sonos? Dan kun je deze hele kaart overslaan!</em>
               </p>
               <ol>
-                <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> en log in.</li>
+                <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> en log in met je Spotify-account.</li>
                 <li>Klik op <strong>Create app</strong> en vul een naam in (bijv. <em>Top 2000 Non-Stop</em>).</li>
                 <li>Plak bij <strong>Redirect URIs</strong> exact dit adres en klik op <strong>Add</strong>:
                   <div class="copy-box">
@@ -351,7 +378,10 @@
           <div id="spotifyConnectedBox" class="hidden">
             <div class="spotify-user-bar">
               <span id="spotifyUserLabel">Ingelogd als Spotify-gebruiker</span>
-              <button id="btnSpotifyLogout" class="btn btn-xs btn-outline" type="button">Uitloggen</button>
+              <div class="inline-group">
+                <button id="btnTestSpotify" class="btn btn-xs btn-primary" type="button">▶ Test nu</button>
+                <button id="btnSpotifyLogout" class="btn btn-xs btn-outline" type="button">Uitloggen</button>
+              </div>
             </div>
 
             <div class="playlist-picker">
@@ -427,6 +457,11 @@
         <section class="card">
           <h3>Geluidsoutput kiezen</h3>
           <p class="card-desc">Je kunt op het hoofdscherm ook altijd direct op de rode <strong>SPEELT AF OP</strong>-balk tikken om snel te wisselen.</p>
+          <div class="howto-box">
+            <div class="howto-title">Verschil tussen Deze pc en Sonos</div>
+            <p><strong>💻 Deze pc (Browser):</strong> Radio 2 werkt direct. Voor Spotify tijdens reclame log je 1× in met Spotify Premium + eigen gratis Client ID (bij <em>Spotify-afspeellijst</em>). De losse Spotify-app hoeft <strong>niet</strong> open te staan.</p>
+            <p><strong>🔊 Sonos (Wi-Fi):</strong> Géén Spotify Client ID en géén Spotify-app nodig. Zet je Spotify-lijst 1× bij <em>Sonos Favorieten</em> in de Sonos-app en kies hier je kamer.</p>
+          </div>
           <div class="inline-group">
             <button id="btnOptPickBrowser" class="btn btn-secondary" type="button" style="flex:1;">💻 Deze pc (Browser)</button>
             <button id="btnOptPickSonos" class="btn btn-primary" type="button" style="flex:1;">🔊 Sonos (Wi-Fi)</button>
@@ -591,13 +626,13 @@
       <div class="setup-stage">
         <!-- STEP 1 -->
         <div id="setupStep0" class="setup-step">
-          <img src="/static/logo.png?v=8" alt="Top 2000 Non-Stop" class="setup-hero-logo" />
-          <h2 class="setup-title">Klaar in 30 seconden</h2>
-          <p class="setup-sub">Luister live naar NPO Radio 2 en wissel bij reclame automatisch naar jouw Spotify-muziek.</p>
+          <img src="/static/logo.png?v=9" alt="Top 2000 Non-Stop" class="setup-hero-logo" />
+          <h2 class="setup-title">Klaar in 1 minuut</h2>
+          <p class="setup-sub">Radio 2 werkt direct uit de doos. Voor muziek tijdens reclame koppel je eenmalig Spotify (of kies je jouw Sonos-favoriet).</p>
           <div class="setup-info-box">
-            <div class="setup-check-item"><span>✓</span><span>Automatische reclame-herkenning op Radio 2</span></div>
-            <div class="setup-check-item"><span>✓</span><span>Werkt direct op deze pc én op Sonos (Wi-Fi)</span></div>
-            <div class="setup-check-item"><span>✓</span><span>Live Top 2000-noteringen &amp; complete 2026-lijst ingebouwd</span></div>
+            <div class="setup-check-item"><span>✓</span><span><strong>Spotify-app hoeft niet open te staan</strong> — speelt direct in deze browser of op Sonos</span></div>
+            <div class="setup-check-item"><span>✓</span><span><strong>Op deze pc:</strong> 1× inloggen met Spotify Premium (eigen gratis Client ID)</span></div>
+            <div class="setup-check-item"><span>✓</span><span><strong>Op Sonos:</strong> geen Client ID nodig — alleen je lijst bij Sonos Favorieten zetten</span></div>
           </div>
         </div>
 
@@ -625,12 +660,12 @@
 
         <!-- STEP 3 -->
         <div id="setupStep2" class="setup-step hidden">
-          <img src="/static/default_playlist_cover.jpg?v=8" alt="Verdwenen uit de Top 2000" class="setup-playlist-cover" />
+          <img src="/static/default_playlist_cover.jpg?v=9" alt="Verdwenen uit de Top 2000" class="setup-playlist-cover" />
           <span class="kicker-gold">AANBEVOLEN AFSPEELLIJST</span>
           <h2 class="setup-title" style="margin-top:4px;">Verdwenen uit de Top 2000 (2026)</h2>
           <p class="setup-sub">Klassiekers die ooit in de Top 2000 stonden, maar nu net buiten de lijst vallen. Zo blijft het tijdens reclame 100% Top 2000-sfeer!</p>
-          <div id="setupMusicActionBox" class="setup-info-box" style="text-align:center;">
-            <p id="setupMusicHint" style="margin:0 0 10px;font-size:12.5px;color:rgba(255,255,255,0.8);"></p>
+          <div id="setupMusicActionBox" class="setup-info-box" style="text-align:left;">
+            <p id="setupMusicHint" style="margin:0 0 8px;font-size:12.5px;color:#dce5f1;line-height:1.5;"></p>
             <button id="btnSetupOpenMusicConfig" class="btn btn-spotify" type="button">Koppel Spotify / kies lijst</button>
           </div>
         </div>
@@ -681,10 +716,23 @@
     </div>
   </div>
 
+  <!-- CLEAR ACTION MODAL WHEN SPOTIFY ISN'T READY ON PLAY -->
+  <div id="spotifyModalBackdrop" class="action-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="spotifyModalTitle">
+    <div class="action-modal">
+      <h3 id="spotifyModalTitle">Spotify is nog niet klaar</h3>
+      <p id="spotifyModalDesc"></p>
+      <ol id="spotifyModalSteps" class="action-modal-steps"></ol>
+      <div class="action-modal-actions">
+        <button id="btnSpotifyModalClose" class="btn btn-secondary" type="button">Sluiten</button>
+        <button id="btnSpotifyModalGo" class="btn btn-primary" type="button">Open instellingen →</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Hidden HTML5 Radio 2 player -->
   <audio id="radioAudio" preload="none"></audio>
 
   <script src="https://sdk.scdn.co/spotify-player.js"></script>
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

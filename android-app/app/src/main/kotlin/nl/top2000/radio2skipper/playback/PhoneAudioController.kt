@@ -1,6 +1,7 @@
 package nl.top2000.radio2skipper.playback
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
@@ -105,6 +106,11 @@ class PhoneAudioController(private val context: Context) {
         mainHandler.post { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
     }
 
+    /** Explicitly pause Spotify (or active external music app) without touching Radio 2. */
+    fun pauseExternalMusic() {
+        mainHandler.post { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE) }
+    }
+
     /**
      * Returns true when an external music app (e.g. Spotify) is actively producing audio on the device
      * while our own Radio 2 ExoPlayer is paused/stopped. Uses standard zero-permission AudioManager API.
@@ -174,9 +180,77 @@ class PhoneAudioController(private val context: Context) {
         mainHandler.post(step)
     }
 
-    private fun sendMediaKey(keyCode: Int) {
+    private fun findSpotifyPackage(): String? {
+        for (pkg in listOf("com.spotify.music", "com.spotify.lite")) {
+            val found = runCatching { context.packageManager.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
+            if (found) return pkg
+        }
+        return null
+    }
+
+    /**
+     * Sends an explicit ACTION_MEDIA_BUTTON directly to Spotify's package so Android wakes/controls
+     * Spotify instead of accidentally resuming YouTube, podcasts or WhatsApp voice messages.
+     */
+    private fun sendTargetedSpotifyKey(keyCode: Int): Boolean {
+        val pkg = findSpotifyPackage() ?: return false
+        val now = SystemClock.uptimeMillis()
+        return runCatching {
+            val down = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            }
+            val up = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(now, now + 15L, KeyEvent.ACTION_UP, keyCode, 0))
+            }
+            context.sendBroadcast(down)
+            context.sendBroadcast(up)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun dispatchSystemMediaKey(keyCode: Int) {
         val now = SystemClock.uptimeMillis()
         audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
         audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+
+    private fun sendMediaKey(keyCode: Int) {
+        when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                val targeted = sendTargetedSpotifyKey(keyCode)
+                if (!targeted) {
+                    dispatchSystemMediaKey(keyCode)
+                } else {
+                    // Fallback to active system MediaSession if Spotify's broadcast receiver didn't start audio
+                    mainHandler.postDelayed({
+                        if (!isRadioPlayerActive && !audioManager.isMusicActive) {
+                            dispatchSystemMediaKey(keyCode)
+                        }
+                    }, 450L)
+                }
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                val targeted = sendTargetedSpotifyKey(keyCode)
+                if (!targeted) {
+                    dispatchSystemMediaKey(keyCode)
+                } else {
+                    // Safety net: if external audio is still playing 200ms later, pause the active MediaSession too
+                    mainHandler.postDelayed({
+                        if (!isRadioPlayerActive && audioManager.isMusicActive) {
+                            dispatchSystemMediaKey(keyCode)
+                        }
+                    }, 200L)
+                }
+            }
+            else -> {
+                if (audioManager.isMusicActive) {
+                    dispatchSystemMediaKey(keyCode)
+                } else if (!sendTargetedSpotifyKey(keyCode)) {
+                    dispatchSystemMediaKey(keyCode)
+                }
+            }
+        }
     }
 }

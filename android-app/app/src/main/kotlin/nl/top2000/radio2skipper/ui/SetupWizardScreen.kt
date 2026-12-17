@@ -293,88 +293,6 @@ fun SetupWizardScreen(
                                     },
                                 )
                             }
-
-                            // Optional Spotify Device Broadcast Status with direct Open Spotify shortcut
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(SpotifyGreen.copy(alpha = 0.11f))
-                                    .border(1.dp, SpotifyGreen.copy(alpha = 0.36f), RoundedCornerShape(18.dp))
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = "Spotify uitzendstatus",
-                                                color = Color.White,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 14.sp,
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(99.dp))
-                                                    .background(Color.White.copy(alpha = 0.12f))
-                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                                            ) {
-                                                Text(
-                                                    text = "OPTIONEEL",
-                                                    color = TopGoldLight,
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    letterSpacing = 0.5.sp,
-                                                )
-                                            }
-                                        }
-                                        Spacer(Modifier.height(3.dp))
-                                        Text(
-                                            text = "Zonder dit schuifje werkt alles gewoon, alleen verschijnt er bij Spotify op je telefoon geen albumcover en Top 2000-notering in beeld.",
-                                            color = Color.White.copy(alpha = 0.78f),
-                                            fontSize = 12.sp,
-                                            lineHeight = 16.5.sp,
-                                        )
-                                    }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.Black.copy(alpha = 0.32f))
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                ) {
-                                    Text(
-                                        text = "In Spotify: Profiel → Instellingen → Apps en apparaten → Apparaat-uitzendstatus AAN",
-                                        color = TopGoldLight,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        lineHeight = 16.sp,
-                                    )
-                                }
-
-                                Button(
-                                    onClick = { NowPlayingFetcher.openSpotifyApp(context) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = SpotifyGreen,
-                                        contentColor = Color(0xFF041D0C),
-                                    ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Open Spotify om aan te zetten", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                                }
-                            }
                         }
                     }
 
@@ -480,7 +398,7 @@ fun SetupWizardScreen(
 
                                     Button(
                                         onClick = {
-                                            NowPlayingFetcher.openSpotifyApp(context, AppSettings.DEFAULT_PLAYLIST_URL)
+                                            engine.beginSpotifyWakeFlow(context, startRadioOnReturn = false)
                                         },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = SpotifyGreen,
@@ -489,9 +407,17 @@ fun SetupWizardScreen(
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth().height(50.dp),
                                     ) {
-                                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(18.dp))
+                                        Icon(
+                                            if (uiState.phoneSpotifyPrimed) Icons.Rounded.CheckCircle else Icons.AutoMirrored.Rounded.OpenInNew,
+                                            null,
+                                            Modifier.size(18.dp),
+                                        )
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Open lijst in Spotify", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                                        Text(
+                                            text = if (uiState.phoneSpotifyPrimed) "✓ Spotify staat klaar!" else "Zet lijst in 1 tik klaar op shuffle",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 14.sp,
+                                        )
                                     }
 
                                     Box(
@@ -503,8 +429,8 @@ fun SetupWizardScreen(
                                             .padding(12.dp),
                                     ) {
                                         Text(
-                                            text = "Tip: druk in Spotify even op Shuffle en daarna op Pauze. Vanaf dat moment schakelt Top 2000 Non-Stop automatisch heen en weer. Een eigen lijst kiezen kan later altijd via Instellingen.",
-                                            color = Color.White.copy(alpha = 0.78f),
+                                            text = "De lijst start vanzelf in Spotify. Controleer 1× dat 🔀 Shuffle aan staat en tik op de Terug-knop — wij pauzeren Spotify automatisch! (Je hoeft zelf niets te pauzeren.)",
+                                            color = Color.White.copy(alpha = 0.80f),
                                             fontSize = 12.sp,
                                             lineHeight = 17.sp,
                                             textAlign = TextAlign.Center,
