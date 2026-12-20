@@ -1,0 +1,145 @@
+package nl.top2000.radio2skipper.service
+
+import nl.top2000.radio2skipper.model.NewsStage
+import nl.top2000.radio2skipper.model.PlaybackMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SwitchStateMachineTest {
+
+    private val defaultCfg = SwitchPolicyConfig(
+        introThreshold = 0.45f,
+        outroThreshold = 0.48f,
+        skipNewsAndTraffic = true,
+        safetyTimeoutMinutes = 8.0f,
+    )
+
+    @Test
+    fun `daytime commercial window catches softer 38 percent intro while night stays strict`() {
+        assertEquals(0.37f, SwitchStateMachine.effectiveIntroThreshold(0.45f, hourOfDay = 16, minuteOfHour = 57), 0.001f)
+        assertEquals(0.50f, SwitchStateMachine.effectiveIntroThreshold(0.45f, hourOfDay = 2, minuteOfHour = 59), 0.001f)
+        assertEquals(0.50f, SwitchStateMachine.effectiveIntroThreshold(0.45f, hourOfDay = 14, minuteOfHour = 30), 0.001f)
+
+        val sm = SwitchStateMachine()
+        // At 16:57 (De Wild in de Middag case), 37.9% intro dominates outro (15%) -> switches to COMMERCIAL
+        val act = sm.evaluateDetection(
+            DetectionTickInput(20_000L, 16, 57, introScore = 0.379f, "intro.wav", outroScore = 0.15f, "outro.wav", 0),
+            defaultCfg,
+        )
+        assertTrue(act is SwitchAction.SwitchToMode && act.newMode == PlaybackMode.COMMERCIAL)
+
+        // At 02:01 (night), 39% intro peak must NOT trigger
+        val nightSm = SwitchStateMachine()
+        val nightAct = nightSm.evaluateDetection(
+            DetectionTickInput(20_000L, 2, 1, introScore = 0.39f, "intro.wav", outroScore = 0.10f, "outro.wav", 0),
+            defaultCfg,
+        )
+        assertEquals(SwitchAction.None, nightAct)
+    }
+
+    @Test
+    fun `outro cross-bleed does not trigger false intro during daytime window`() {
+        val sm = SwitchStateMachine()
+        val act = sm.evaluateDetection(
+            DetectionTickInput(20_000L, 16, 59, introScore = 0.386f, "intro.wav", outroScore = 0.445f, "outro.wav", 0),
+            defaultCfg,
+        )
+        assertEquals(SwitchAction.None, act)
+    }
+
+    @Test
+    fun `outro within 5 seconds after intro switch is ignored by cooldown`() {
+        val sm = SwitchStateMachine()
+        sm.commitModeSwitch(PlaybackMode.COMMERCIAL, nowMs = 100_000L)
+
+        // 2 seconds later (matches user's 08:57:54 -> 08:57:56 screenshot)
+        val act = sm.evaluateDetection(
+            DetectionTickInput(102_000L, 8, 57, introScore = 0.10f, "", outroScore = 0.65f, "outro.wav", 0),
+            defaultCfg,
+        )
+        assertEquals(SwitchAction.None, act)
+    }
+
+    @Test
+    fun `full two-block hourly break with news skip stays on Spotify until Outro 2`() {
+        val sm = SwitchStateMachine()
+        // 09:57:30 Intro 1
+        val a1 = sm.evaluateDetection(DetectionTickInput(60_000L, 9, 57, 0.51f, "intro.wav", 0.10f, "", 0), defaultCfg)
+        assertTrue(a1 is SwitchAction.SwitchToMode && a1.newMode == PlaybackMode.COMMERCIAL)
+        sm.commitModeSwitch(PlaybackMode.COMMERCIAL, 60_000L)
+
+        // 10:00:06 Outro 1 (in :58-:02 news window) -> stays on Spotify, enters NEWS_TRAFFIC
+        val a2 = sm.evaluateDetection(DetectionTickInput(216_000L, 10, 0, 0.10f, "", 0.60f, "outro.wav", 0), defaultCfg)
+        assertTrue(a2 is SwitchAction.UpdateNewsStage && a2.stage == NewsStage.NEWS_TRAFFIC)
+        assertEquals(PlaybackMode.COMMERCIAL, sm.playbackMode)
+
+        // 10:03:48 Intro 2 -> enters SECOND_BLOCK and resets phase timer
+        val a3 = sm.evaluateDetection(DetectionTickInput(438_000L, 10, 3, 0.62f, "intro.wav", 0.10f, "", 0), defaultCfg)
+        assertTrue(a3 is SwitchAction.UpdateNewsStage && a3.stage == NewsStage.SECOND_BLOCK)
+
+        // 10:08:42 Outro 2 -> returns to RADIO
+        val a4 = sm.evaluateDetection(DetectionTickInput(732_000L, 10, 8, 0.10f, "", 0.82f, "outro.wav", 0), defaultCfg)
+        assertTrue(a4 is SwitchAction.SwitchToMode && a4.newMode == PlaybackMode.RADIO)
+    }
+
+    @Test
+    fun `skip news disabled returns to Radio immediately on Outro 1`() {
+        val cfg = defaultCfg.copy(skipNewsAndTraffic = false)
+        val sm = SwitchStateMachine()
+        sm.commitModeSwitch(PlaybackMode.COMMERCIAL, 60_000L)
+
+        val act = sm.evaluateDetection(DetectionTickInput(216_000L, 10, 0, 0.10f, "", 0.60f, "outro.wav", 0), cfg)
+        assertTrue(act is SwitchAction.SwitchToMode && act.newMode == PlaybackMode.RADIO)
+    }
+
+    @Test
+    fun `missed Intro 2 is confirmed by spot-pauses after news`() {
+        val sm = SwitchStateMachine()
+        sm.commitModeSwitch(PlaybackMode.COMMERCIAL, 60_000L)
+        sm.evaluateOutro(216_000L, 0, 0.60f, "outro.wav", 0L, defaultCfg, isSimulation = false)
+        assertEquals(NewsStage.NEWS_TRAFFIC, sm.newsStage)
+
+        // 120s after Outro 1 with 8 spot-pauses/min -> confirms SECOND_BLOCK
+        val act = sm.evaluateDetection(DetectionTickInput(336_000L, 10, 2, 0.10f, "", 0.10f, "", spotPauses60s = 8), defaultCfg)
+        assertTrue(act is SwitchAction.UpdateNewsStage && act.stage == NewsStage.SECOND_BLOCK)
+    }
+
+    @Test
+    fun `fail-safe timer resets when Block 2 starts and triggers after 8 min in Block 2`() {
+        val sm = SwitchStateMachine()
+        sm.commitModeSwitch(PlaybackMode.COMMERCIAL, 100_000L)
+        sm.evaluateOutro(280_000L, 0, 0.65f, "outro.wav", 0L, defaultCfg, isSimulation = false)
+        // Intro 2 at t=460s (6 min after start)
+        sm.evaluateDetection(DetectionTickInput(460_000L, 10, 3, 0.60f, "intro.wav", 0.10f, "", 0), defaultCfg)
+        assertEquals(NewsStage.SECOND_BLOCK, sm.newsStage)
+
+        // At t=700s (10 min total, but only 4 min into Block 2) -> must NOT trip 8m fail-safe!
+        assertEquals(SwitchAction.None, sm.evaluateSafetyNet(700_000L, 8.0f))
+
+        // At t=940s (8 min into Block 2) -> MUST trip fail-safe back to RADIO!
+        val trip = sm.evaluateSafetyNet(940_000L, 8.0f)
+        assertTrue(trip is SwitchAction.SwitchToMode && trip.newMode == PlaybackMode.RADIO && trip.eventType == "safety")
+    }
+
+    @Test
+    fun `5-minute news safety net returns to Radio if no Block 2 follows Outro 1`() {
+        val sm = SwitchStateMachine()
+        sm.commitModeSwitch(PlaybackMode.COMMERCIAL, 100_000L)
+        sm.evaluateOutro(280_000L, 0, 0.65f, "outro.wav", 0L, defaultCfg, isSimulation = false)
+
+        assertEquals(SwitchAction.None, sm.evaluateSafetyNet(500_000L, 8.0f))
+        val trip = sm.evaluateSafetyNet(580_000L, 8.0f)
+        assertTrue(trip is SwitchAction.SwitchToMode && trip.newMode == PlaybackMode.RADIO && trip.eventType == "safety")
+    }
+
+    @Test
+    fun `manual switch to Spotify mid-commercial still returns automatically on Outro`() {
+        val sm = SwitchStateMachine()
+        sm.commitModeSwitch(PlaybackMode.MANUAL_MUSIC, 100_000L)
+
+        // Outro at :07 (outside :58-:02 news window) -> returns straight to RADIO
+        val act = sm.evaluateDetection(DetectionTickInput(160_000L, 10, 7, 0.10f, "", 0.72f, "outro.wav", 0), defaultCfg)
+        assertTrue(act is SwitchAction.SwitchToMode && act.newMode == PlaybackMode.RADIO)
+    }
+}

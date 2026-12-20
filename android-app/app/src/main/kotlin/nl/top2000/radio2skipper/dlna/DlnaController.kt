@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import android.util.Log
 import nl.top2000.radio2skipper.model.DlnaDeviceInfo
+import nl.top2000.radio2skipper.net.WifiNetworkBinder
 import nl.top2000.radio2skipper.sonos.SonosController
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -198,7 +199,7 @@ class DlnaController(private val context: Context) {
 
     private fun soapCall(controlUrl: String, service: String, action: String, bodyXml: String): String {
         val envelope = """<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:$action xmlns:u="$service">$bodyXml</u:$action></s:Body></s:Envelope>"""
-        val conn = (URL(controlUrl).openConnection() as HttpURLConnection).apply {
+        val conn = WifiNetworkBinder.openWifiHttpConnection(context, URL(controlUrl)).apply {
             requestMethod = "POST"
             connectTimeout = 4000
             readTimeout = 6000
@@ -222,7 +223,7 @@ class DlnaController(private val context: Context) {
     }
 
     private fun httpGet(url: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val conn = WifiNetworkBinder.openWifiHttpConnection(context, URL(url)).apply {
             connectTimeout = 3000
             readTimeout = 4000
         }

@@ -7,6 +7,7 @@ import android.util.Xml
 import nl.top2000.radio2skipper.model.NowPlayingInfo
 import nl.top2000.radio2skipper.model.SonosFavoriteInfo
 import nl.top2000.radio2skipper.model.SonosSpeakerInfo
+import nl.top2000.radio2skipper.net.WifiNetworkBinder
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
 import java.net.DatagramPacket
@@ -692,7 +693,7 @@ class SonosController(private val context: Context) {
     ): String {
         val envelope = """<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:$action xmlns:u="$service">$bodyXml</u:$action></s:Body></s:Envelope>"""
 
-        val conn = (URL("http://$ip:1400$path").openConnection() as HttpURLConnection).apply {
+        val conn = WifiNetworkBinder.openWifiHttpConnection(context, URL("http://$ip:1400$path")).apply {
             requestMethod = "POST"
             connectTimeout = 4000
             readTimeout = 6000
@@ -717,7 +718,7 @@ class SonosController(private val context: Context) {
     }
 
     private fun httpGet(url: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val conn = WifiNetworkBinder.openWifiHttpConnection(context, URL(url)).apply {
             connectTimeout = 3000
             readTimeout = 4000
         }

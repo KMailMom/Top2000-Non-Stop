@@ -5,7 +5,7 @@
   <p>
     <img alt="Android" src="https://img.shields.io/badge/Android-Kotlin%20%2B%20Compose-1DB954?style=flat-square" />
     <img alt="PC Web" src="https://img.shields.io/badge/PC%20Web-FastAPI%20%2B%20HTML5-E30613?style=flat-square" />
-    <img alt="Speakers" src="https://img.shields.io/badge/Output-Sonos%20%7C%20WiFi%20%7C%20Bluetooth-F9D976?style=flat-square" />
+    <img alt="Speakers" src="https://img.shields.io/badge/Output-Sonos%20%7C%20Chromecast%20%7C%20WiFi%20%7C%20Bluetooth-F9D976?style=flat-square" />
     <img alt="Built with Gemini Neon" src="https://img.shields.io/badge/Built%20with-Gemini%20Neon-4285F4?style=flat-square" />
   </p>
 </div>
@@ -59,8 +59,9 @@ Mocht een *outro-jingle* door een uitzondering gemist worden (bijvoorbeeld doord
 - **Complete Top 2000 van 2026 gids:** open met 1 tik naast Play (bij Radio 2) alle 2.000 nummers per uur — springt van 25 t/m 31 dec automatisch naar het **huidige uur**, inclusief stijgers (`▲`), dalers (`▼`), nieuwe binnenkomers (`★`), Top 10 en zoeken.
 - **Flexibele audio-output (Spotify Connect-stijl speaker-kiezer):**
   - **Sonos (Wi-Fi):** stuurt Sonos-kamers rechtstreeks aan over je eigen netwerk (UPnP/SOAP) met vloeiende volume-fades en ondersteuning voor Sonos Favorieten.
+  - **Chromecast (Google Cast):** speelt Radio 2 rechtstreeks over Wi-Fi op Google Nest Audio/Mini, Nest Hub, Chromecast en Google TV, en schakelt tijdens reclame via Spotify Connect over.
   - **WiFi-speaker (DLNA / Spotify Connect):** werkt met o.a. WiiM, HEOS, Bluesound en andere netwerkspeakers.
-  - **Telefoon / Bluetooth / PC-browser:** werkt direct op oortjes, auto, Bluetooth-box of computer, inclusief slimme controle of Spotify op de achtergrond actief is.
+  - **Telefoon / Bluetooth / PC-browser:** werkt direct op oortjes, auto, Bluetooth-box of computer, inclusief 1-tik Spotify klaarzetten en slimme achtergrondcontrole.
 - **Vorige & Volgende nummer + nummer hervatten:** tijdens Spotify kun je nummers skippen en bij het volgende reclameblok op precies dezelfde seconde verdergaan.
 
 ---
@@ -84,10 +85,10 @@ python launcher.py
 De webinterface opent automatisch op `http://127.0.0.1:8000` (op Windows kun je daarna gewoon dubbelklikken op `Start_Radio2_Tool.bat`).
 
 ### 2. Android-app installeren
-Download de nieuwste `.apk` (`Top2000-Non-Stop-v1.4.1.apk`) via de [Releases-pagina](https://github.com/bovaha/Top2000-Non-Stop/releases/latest) en installeer deze direct op je Android-telefoon.
+Download de nieuwste `.apk` (`Top2000-Non-Stop-v*.apk`) via de [Releases-pagina](https://github.com/bovaha/Top2000-Non-Stop/releases/latest) en installeer deze direct op je Android-telefoon.
 
 ### 3. Spotify koppelen (eigen gratis Client ID)
-Voor de **PC-browser** of **WiFi-speaker (Spotify Connect)** maak je in ~1 minuut een eigen gratis app aan op [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard):
+Voor de **PC-browser**, **Chromecast** of **WiFi-speaker (Spotify Connect)** maak je in ~1 minuut een eigen gratis app aan op [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard):
 - Redirect URI voor PC-web: `http://127.0.0.1:8000/callback`
 - Redirect URI voor Android: `top2000nonstop://callback`
 - Plak je eigen **Client ID** in de app — er worden nooit sleutels gedeeld tussen gebruikers.
@@ -98,30 +99,31 @@ Voor de **PC-browser** of **WiFi-speaker (Spotify Connect)** maak je in ~1 minuu
 ## Projectstructuur
 
 ```text
-├── app/                     # Python FastAPI backend + v1.4 webinterface
-│   ├── detector.py          # Jingle-herkenning (8 kHz spectrale correlatie + spotpauzes)
-│   ├── stream_manager.py    # Icecast ingest, 4s ringbuffer, state machine & WebSockets
-│   ├── sonos_controller.py  # Lokale Sonos UPnP/SoCo bediening
-│   ├── top2000_history.py   # Offline 1999-2026 pieknoteringen & 2026 uurgids
-│   └── static/              # Full-Bleed Ambient webspeler, Instellingen B & Setup C
-├── android-app/             # Zelfstandige Android-app (Kotlin + Jetpack Compose + Media3)
+├── app/                       # Python FastAPI backend + webinterface
+│   ├── detector.py            # Lokale audio-herkenning (8 kHz spectrale correlatie + spotpauzes)
+│   ├── stream_manager.py      # Icecast ingest, 4s ringbuffer, state machine & WebSockets
+│   ├── sonos_controller.py    # Lokale Sonos UPnP/SoCo bediening
+│   ├── chromecast_controller.py # Native Google Cast (CASTV2) controller
+│   ├── top2000_history.py     # Offline 1999-2026 pieknoteringen & 2026 uurgids
+│   └── static/                # Full-Bleed Ambient webspeler, Instellingen & Setup
+├── android-app/               # Zelfstandige Android-app (Kotlin + Jetpack Compose + Media3)
 │   └── app/src/main/kotlin/nl/top2000/radio2skipper/
-│       ├── audio/           # Live MP3->PCM decoder, JingleDetector & lokale delay-server
-│       ├── sonos/           # Native UPnP/SOAP Sonos-controller
-│       ├── dlna/            # Native DLNA / WiFi-speaker controller
-│       ├── spotify/         # Spotify PKCE OAuth & Connect API controller
-│       ├── data/            # Offline Top 2000 (1999-2026) databases & HD albumhoezen
-│       └── ui/              # Ambient speler, Top 2000 2026 Lijst 3, Instellingen B & Setup C
-├── launcher.py              # Entrypoint voor standalone Windows executable
-├── config.example.json      # Voorbeeldconfiguratie zonder persoonlijke gegevens
-└── jingles/                 # Intro- en outro-jingles voor reclameherkenning
+│       ├── audio/             # Live MP3->PCM decoder, detector & lokale delay-server
+│       ├── sonos/             # Native UPnP/SOAP Sonos-controller
+│       ├── cast/              # Native Google Cast (CASTV2) Chromecast-controller
+│       ├── dlna/              # Native DLNA / WiFi-speaker controller
+│       ├── spotify/           # Spotify PKCE OAuth & Connect API controller
+│       ├── data/              # Offline Top 2000 (1999-2026) databases & HD albumhoezen
+│       └── ui/                # Ambient speler, Top 2000 2026 lijst, Instellingen & Setup
+├── launcher.py                # Entrypoint voor standalone Windows executable
+└── config.example.json        # Voorbeeldconfiguratie zonder persoonlijke gegevens
 ```
 
 ---
 
 ## Privacy & Disclaimer
 
-- Dit is een onafhankelijk hobbyproject voor persoonlijk gebruik en is op geen enkele manier gelieerd aan of goedgekeurd door NPO Radio 2, STER, Spotify of Sonos.
+- Dit is een onafhankelijk hobbyproject voor persoonlijk gebruik en is op geen enkele manier gelieerd aan of goedgekeurd door NPO Radio 2, STER, Spotify, Sonos of Google.
 - Alle audio-analyse draait **100% lokaal** op je eigen telefoon of pc; er wordt niets doorgestuurd naar externe servers.
 - Persoonlijke configuratie (`config.json`), logs en Android-signeersleutels staan standaard in `.gitignore`.
 

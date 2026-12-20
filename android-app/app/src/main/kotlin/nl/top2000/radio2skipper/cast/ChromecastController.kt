@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.util.Log
 import nl.top2000.radio2skipper.model.ChromecastDeviceInfo
+import nl.top2000.radio2skipper.net.WifiNetworkBinder
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -148,7 +149,7 @@ class ChromecastController(private val context: Context) {
         val cleanIp = ip.trim()
         if (cleanIp.isBlank()) return null
         val friendlyName = runCatching {
-            val conn = (URL("http://$cleanIp:8008/setup/eureka_info?options=detail").openConnection() as HttpURLConnection).apply {
+            val conn = WifiNetworkBinder.openWifiHttpConnection(context, URL("http://$cleanIp:8008/setup/eureka_info?options=detail")).apply {
                 connectTimeout = 2500
                 readTimeout = 2500
             }
@@ -446,8 +447,9 @@ class ChromecastController(private val context: Context) {
         port: Int,
         block: (SSLSocket, BufferedInputStream, BufferedOutputStream) -> T,
     ): T {
-        val socket = (sslContext.socketFactory.createSocket() as SSLSocket).apply {
-            connect(InetSocketAddress(host, port), 5000)
+        val rawSocket = WifiNetworkBinder.createWifiSocket(context)
+        rawSocket.connect(InetSocketAddress(host, port), 5000)
+        val socket = (sslContext.socketFactory.createSocket(rawSocket, host, port, true) as SSLSocket).apply {
             soTimeout = 4000
             startHandshake()
         }

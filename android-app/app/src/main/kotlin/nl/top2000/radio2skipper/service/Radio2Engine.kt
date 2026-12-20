@@ -100,13 +100,8 @@ class Radio2Engine private constructor(private val appContext: Context) {
     private val introPeakWindow = ArrayDeque<Pair<Long, Float>>()
     private val outroPeakWindow = ArrayDeque<Pair<Long, Float>>()
 
-    private var commercialStartedAtMs: Long? = null
-    private var phaseStartedAtMs: Long? = null
-    private var newsStartedAtMs: Long? = null
-    private var lastSwitchAtMs: Long = 0L
-    private var lastOutroHeardAtMs: Long = 0L
+    private val stateMachine = SwitchStateMachine()
     private var lastNearMissLogAtMs: Long = 0L
-    private var outrosHeardInBreak: Int = 0
     private var cumulativeCommercialMs: Long = _uiState.value.settings.savedCommercialSeconds * 1000L
     private var blocksSkipped: Int = _uiState.value.settings.savedBlocksSkipped
     @Volatile private var peakIntroSeen: Float = 0f
@@ -669,6 +664,52 @@ class Radio2Engine private constructor(private val appContext: Context) {
         phoneController.setRadioVolume(v)
     }
 
+    /** Current speaker volume (0..100) for external Wi-Fi speakers (Sonos / Chromecast / DLNA). */
+    fun getActiveSpeakerVolumePercent(): Int {
+        val st = _uiState.value
+        return when (st.settings.outputMode) {
+            OutputMode.SONOS -> st.sonosVolume
+            OutputMode.CHROMECAST -> st.chromecastVolume
+            OutputMode.DLNA_SPOTIFY_CONNECT -> st.spotifyConnectVolume
+            OutputMode.PHONE_BLUETOOTH -> (st.settings.phoneRadioVolume * 100f).toInt()
+        }.coerceIn(0, 100)
+    }
+
+    /**
+     * Sets volume (0..100) on the currently active external Wi-Fi speaker.
+     * Returns false for PHONE_BLUETOOTH so Android handles system media volume natively.
+     */
+    fun setActiveSpeakerVolume(volume: Int): Boolean {
+        val st = _uiState.value
+        val v = volume.coerceIn(0, 100)
+        return when (st.settings.outputMode) {
+            OutputMode.SONOS -> {
+                if (st.settings.sonosSpeakerIp.isBlank()) return false
+                setSonosVolume(v)
+                true
+            }
+            OutputMode.CHROMECAST -> {
+                if (st.settings.chromecastIp.isBlank()) return false
+                setChromecastVolume(v)
+                true
+            }
+            OutputMode.DLNA_SPOTIFY_CONNECT -> {
+                if (st.settings.spotifyConnectDeviceId.isBlank() || !spotifyConnect.isLoggedIn()) return false
+                setSpotifyConnectVolume(v)
+                true
+            }
+            OutputMode.PHONE_BLUETOOTH -> false
+        }
+    }
+
+    /** Adjusts the active external Wi-Fi speaker volume by [deltaPercent] (e.g. +5 / -5). */
+    fun adjustActiveSpeakerVolume(deltaPercent: Int): Boolean {
+        val st = _uiState.value
+        if (!st.isRunning || st.settings.outputMode == OutputMode.PHONE_BLUETOOTH) return false
+        val next = (getActiveSpeakerVolumePercent() + deltaPercent).coerceIn(0, 100)
+        return setActiveSpeakerVolume(next)
+    }
+
     fun startListening() {
         if (_uiState.value.isRunning) return
         _uiState.update {
@@ -680,11 +721,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 streamError = "",
             )
         }
-        commercialStartedAtMs = null
-        phaseStartedAtMs = null
-        newsStartedAtMs = null
-        outrosHeardInBreak = 0
-        lastSwitchAtMs = System.currentTimeMillis()
+        stateMachine.reset()
 
         localServer.start()
         startIngestAndTelemetry()
@@ -744,10 +781,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         localServer.stop()
         mp3Buffer.clear()
         detector.resetStreamState()
-        commercialStartedAtMs = null
-        phaseStartedAtMs = null
-        newsStartedAtMs = null
-        outrosHeardInBreak = 0
+        stateMachine.reset()
 
         _uiState.update {
             it.copy(
@@ -993,20 +1027,26 @@ class Radio2Engine private constructor(private val appContext: Context) {
             return
         }
         if (st.playbackMode == PlaybackMode.COMMERCIAL && st.newsStage == NewsStage.NEWS_TRAFFIC) {
-            newsStartedAtMs = null
-            phaseStartedAtMs = now
-            _uiState.update { it.copy(newsStage = NewsStage.SECOND_BLOCK) }
-            addLog("intro", "Test: 2e reclame-intro (na nieuws/verkeer) — wacht op 2e outro")
-            showToast("Test: 2e reclameblok — blijft op Spotify tot 2e outro")
-        } else {
-            switchMode(
-                newMode = PlaybackMode.COMMERCIAL,
-                reason = "Test-simulatie: reclame-intro herkend -> eigen muziek",
-                eventType = "intro",
-                fadeDelayMs = 0L,
+            val cal = Calendar.getInstance()
+            val cfg = currentPolicyConfig(st.settings)
+            val act = stateMachine.evaluateDetection(
+                DetectionTickInput(now, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), 0.92f, "simulatie", 0f, "", 0),
+                cfg,
             )
-            showToast("Test Intro → schakelt over naar Spotify...")
+            if (act is SwitchAction.UpdateNewsStage) {
+                _uiState.update { it.copy(newsStage = act.stage) }
+                addLog("intro", "Test: 2e reclame-intro (na nieuws/verkeer) — wacht op 2e outro")
+                showToast("Test: 2e reclameblok — blijft op Spotify tot 2e outro")
+                return
+            }
         }
+        switchMode(
+            newMode = PlaybackMode.COMMERCIAL,
+            reason = "Test-simulatie: reclame-intro herkend -> eigen muziek",
+            eventType = "intro",
+            fadeDelayMs = 0L,
+        )
+        showToast("Test Intro → schakelt over naar Spotify...")
     }
 
     fun simulateOutro() {
@@ -1100,9 +1140,9 @@ class Radio2Engine private constructor(private val appContext: Context) {
 
                 val introPeak = getPeakScore(introPeakWindow, lastIntroScore, now)
                 val outroPeak = getPeakScore(outroPeakWindow, lastOutroScore, now)
-                val safetyRem = computeSafetyRemainingSec(now)
-                val curCommMs = if (_uiState.value.playbackMode == PlaybackMode.COMMERCIAL && commercialStartedAtMs != null) {
-                    now - (commercialStartedAtMs ?: now)
+                val safetyRem = stateMachine.computeSafetyRemainingSec(now, _uiState.value.settings.safetyTimeoutMinutes)
+                val curCommMs = if (stateMachine.playbackMode == PlaybackMode.COMMERCIAL && stateMachine.commercialStartedAtMs != null) {
+                    now - (stateMachine.commercialStartedAtMs ?: now)
                 } else 0L
 
                 _uiState.update { st ->
@@ -1144,6 +1184,19 @@ class Radio2Engine private constructor(private val appContext: Context) {
         return spotPauses60s
     }
 
+    private fun currentPolicyConfig(cfg: AppSettings): SwitchPolicyConfig =
+        SwitchPolicyConfig(
+            introThreshold = cfg.introThreshold,
+            outroThreshold = cfg.outroThreshold,
+            skipNewsAndTraffic = cfg.skipNewsAndTraffic,
+            safetyTimeoutMinutes = cfg.safetyTimeoutMinutes,
+            delaySeconds = cfg.delaySeconds,
+            crossfadeSeconds = cfg.crossfadeSeconds,
+            isExternalNetworkSpeaker = cfg.outputMode == OutputMode.SONOS ||
+                cfg.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT ||
+                cfg.outputMode == OutputMode.CHROMECAST,
+        )
+
     private fun onDetectionResult(res: DetectionResult) {
         val now = System.currentTimeMillis()
         lastIntroScore = res.introScore
@@ -1161,76 +1214,47 @@ class Radio2Engine private constructor(private val appContext: Context) {
 
         val st = _uiState.value
         val cfg = st.settings
-        val curMinute = Calendar.getInstance().get(Calendar.MINUTE)
-        val effectiveIntroThresh = effectiveIntroThreshold(cfg.introThreshold, curMinute)
-        val sinceSwitchSec = (now - lastSwitchAtMs) / 1000f
-        // Network speakers (Sonos/DLNA) already buffer internally + take ~1.5s to switch,
-        // so trigger them immediately on detection instead of waiting extra artificial delay.
-        val isExternalNetworkSpeaker = cfg.outputMode == OutputMode.SONOS ||
-            cfg.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT ||
-            cfg.outputMode == OutputMode.CHROMECAST
+        val cal = Calendar.getInstance()
+        val curHour = cal.get(Calendar.HOUR_OF_DAY)
+        val curMinute = cal.get(Calendar.MINUTE)
+        val policy = currentPolicyConfig(cfg)
+        val effectiveIntroThresh = SwitchStateMachine.effectiveIntroThreshold(cfg.introThreshold, curHour, curMinute)
 
-        if (st.playbackMode == PlaybackMode.RADIO) {
-            if (res.introScore >= effectiveIntroThresh && sinceSwitchSec >= 12f) {
-                val fadeDelayMs = if (isExternalNetworkSpeaker) {
-                    0L
-                } else {
-                    (max(0f, cfg.delaySeconds - cfg.crossfadeSeconds) * 1000f).toLong()
-                }
-                switchMode(
-                    newMode = PlaybackMode.COMMERCIAL,
-                    reason = "Reclame-intro herkend (${res.introName}, ${(res.introScore * 100).toInt()}%) -> eigen muziek",
-                    eventType = "intro",
-                    fadeDelayMs = fadeDelayMs,
-                )
-            } else if (res.introScore >= 0.28f && res.introScore < effectiveIntroThresh && now - lastNearMissLogAtMs > 15_000L) {
-                lastNearMissLogAtMs = now
-                addLog("info", "Bijna-match intro: ${(res.introScore * 100).toInt()}% (actieve drempel ${(effectiveIntroThresh * 100).toInt()}%)")
-            }
-        } else if (st.playbackMode == PlaybackMode.COMMERCIAL || st.playbackMode == PlaybackMode.MANUAL_MUSIC) {
-            // Also listen for Outro (and News/Block 2 transitions) when manually switched to Spotify,
-            // so starting mid-commercial and tapping Spotify still returns automatically to Radio 2!
-            // Detect 2nd commercial block intro after news & traffic.
-            // If Outro 1 was missed, only allow fallback Intro 2 in :02..:12 so Outro 1 at :59-:01
-            // can never accidentally masquerade as Intro 2.
-            val canDetectIntro2 = (
-                (st.newsStage == NewsStage.NEWS_TRAFFIC && (now - lastOutroHeardAtMs) >= 15_000L) ||
-                    (cfg.skipNewsAndTraffic && st.newsStage == NewsStage.NONE && sinceSwitchSec >= 150f && curMinute in 2..12)
-                )
-            if (canDetectIntro2 && res.introScore >= effectiveIntroThresh && res.introScore > res.outroScore + 0.05f) {
-                outrosHeardInBreak = max(1, outrosHeardInBreak)
-                newsStartedAtMs = null
-                phaseStartedAtMs = now
-                _uiState.update { it.copy(newsStage = NewsStage.SECOND_BLOCK) }
-                addLog("intro", "2e reclame-intro herkend (${(res.introScore * 100).toInt()}%) na nieuws/verkeer — blijft op Spotify tot 2e outro")
-            } else if (
-                st.newsStage == NewsStage.NEWS_TRAFFIC &&
-                (now - lastOutroHeardAtMs) >= 90_000L &&
-                pauses60s >= 7
-            ) {
-                // Backup acoustic confirmation: >= 7 micro-silence spot breaks/min after news
-                // proves commercial block 2 has started even if Radio 2 skipped/talked over Intro 2.
-                outrosHeardInBreak = max(1, outrosHeardInBreak)
-                newsStartedAtMs = null
-                phaseStartedAtMs = now
-                _uiState.update { it.copy(newsStage = NewsStage.SECOND_BLOCK) }
-                addLog("intro", "2e reclameblok bevestigd via spot-pauzes ($pauses60s pauzes/min na nieuws) — blijft op Spotify tot 2e outro")
-            }
+        val action = stateMachine.evaluateDetection(
+            DetectionTickInput(
+                nowMs = now,
+                hourOfDay = curHour,
+                minuteOfHour = curMinute,
+                introScore = res.introScore,
+                introName = res.introName,
+                outroScore = res.outroScore,
+                outroName = res.outroName,
+                spotPauses60s = pauses60s,
+            ),
+            policy,
+        )
 
-            if (
-                res.outroScore >= cfg.outroThreshold &&
-                sinceSwitchSec >= 5f &&
-                (now - lastOutroHeardAtMs) >= 10_000L
-            ) {
-                val fadeDelayMs = if (isExternalNetworkSpeaker) {
-                    0L
-                } else {
-                    (max(0f, cfg.delaySeconds - cfg.crossfadeSeconds * 0.6f) * 1000f).toLong()
+        when (action) {
+            is SwitchAction.SwitchToMode -> switchMode(
+                newMode = action.newMode,
+                reason = action.reason,
+                eventType = action.eventType,
+                fadeDelayMs = action.fadeDelayMs,
+            )
+            is SwitchAction.UpdateNewsStage -> {
+                _uiState.update { it.copy(newsStage = action.stage) }
+                addLog(action.eventType, action.message)
+            }
+            SwitchAction.None -> {
+                if (st.playbackMode == PlaybackMode.RADIO) {
+                    if (res.introScore >= 0.28f && res.introScore < effectiveIntroThresh && now - lastNearMissLogAtMs > 15_000L) {
+                        lastNearMissLogAtMs = now
+                        addLog("info", "Bijna-match intro: ${(res.introScore * 100).toInt()}% (actieve drempel ${(effectiveIntroThresh * 100).toInt()}%)")
+                    }
+                } else if (res.outroScore >= 0.35f && res.outroScore < cfg.outroThreshold && now - lastNearMissLogAtMs > 15_000L) {
+                    lastNearMissLogAtMs = now
+                    addLog("info", "Bijna-match outro: ${(res.outroScore * 100).toInt()}% (drempel staat op ${(cfg.outroThreshold * 100).toInt()}%)")
                 }
-                handleOutroDuringCommercial(now, res.outroScore, res.outroName, fadeDelayMs, isSimulation = false)
-            } else if (res.outroScore >= 0.35f && res.outroScore < cfg.outroThreshold && now - lastNearMissLogAtMs > 15_000L) {
-                lastNearMissLogAtMs = now
-                addLog("info", "Bijna-match outro: ${(res.outroScore * 100).toInt()}% (drempel staat op ${(cfg.outroThreshold * 100).toInt()}%)")
             }
         }
     }
@@ -1243,35 +1267,20 @@ class Radio2Engine private constructor(private val appContext: Context) {
         isSimulation: Boolean,
     ) {
         val cfg = _uiState.value.settings
-        val prefix = if (isSimulation) "Test-simulatie: " else ""
-        val inNewsWindow = if (isSimulation) true else isTopOfHourNewsWindow()
-
-        if (cfg.skipNewsAndTraffic && outrosHeardInBreak == 0 && inNewsWindow) {
-            outrosHeardInBreak = 1
-            lastOutroHeardAtMs = now
-            newsStartedAtMs = now
-            phaseStartedAtMs = now
-            _uiState.update { it.copy(newsStage = NewsStage.NEWS_TRAFFIC) }
-            addLog(
-                "outro",
-                "${prefix}Outro 1/2 rond heel uur herkend ($jingleName, ${(score * 100).toInt()}%) — nieuws & verkeer overslaan",
+        val curMinute = Calendar.getInstance().get(Calendar.MINUTE)
+        when (val action = stateMachine.evaluateOutro(now, curMinute, score, jingleName, fadeDelayMs, currentPolicyConfig(cfg), isSimulation)) {
+            is SwitchAction.UpdateNewsStage -> {
+                _uiState.update { it.copy(newsStage = action.stage) }
+                addLog(action.eventType, action.message)
+            }
+            is SwitchAction.SwitchToMode -> switchMode(
+                newMode = action.newMode,
+                reason = action.reason,
+                eventType = action.eventType,
+                fadeDelayMs = action.fadeDelayMs,
             )
-            return
+            SwitchAction.None -> Unit
         }
-
-        val reason = if (cfg.skipNewsAndTraffic && outrosHeardInBreak == 0 && !inNewsWindow) {
-            "Outro buiten nieuws-venster (:58-:02) herkend ($jingleName, ${(score * 100).toInt()}%) -> Radio 2"
-        } else {
-            val label = if (cfg.skipNewsAndTraffic && outrosHeardInBreak >= 1) "Outro 2/2" else "Reclame-outro"
-            "${prefix}$label herkend ($jingleName, ${(score * 100).toInt()}%) -> Radio 2"
-        }
-
-        switchMode(
-            newMode = PlaybackMode.RADIO,
-            reason = reason,
-            eventType = "outro",
-            fadeDelayMs = fadeDelayMs,
-        )
     }
 
     private fun switchMode(
@@ -1281,14 +1290,11 @@ class Radio2Engine private constructor(private val appContext: Context) {
         fadeDelayMs: Long,
     ) {
         val now = System.currentTimeMillis()
-        val prevMode = _uiState.value.playbackMode
+        val previousMode = _uiState.value.playbackMode
+        val closedCommercialMs = stateMachine.commitModeSwitch(newMode, now)
 
-        if (prevMode == PlaybackMode.COMMERCIAL && commercialStartedAtMs != null) {
-            cumulativeCommercialMs += max(0L, now - (commercialStartedAtMs ?: now))
-            commercialStartedAtMs = null
-            phaseStartedAtMs = null
-            newsStartedAtMs = null
-            outrosHeardInBreak = 0
+        if (closedCommercialMs > 0L) {
+            cumulativeCommercialMs += closedCommercialMs
             updateSettings {
                 it.copy(
                     savedBlocksSkipped = blocksSkipped,
@@ -1297,21 +1303,11 @@ class Radio2Engine private constructor(private val appContext: Context) {
             }
         }
 
-        if (newMode == PlaybackMode.MANUAL_MUSIC) {
-            newsStartedAtMs = null
-            outrosHeardInBreak = 0
-        }
-
         if (newMode == PlaybackMode.COMMERCIAL) {
-            commercialStartedAtMs = now
-            phaseStartedAtMs = now
-            newsStartedAtMs = null
-            outrosHeardInBreak = 0
             blocksSkipped += 1
             updateSettings { it.copy(savedBlocksSkipped = blocksSkipped) }
         }
 
-        lastSwitchAtMs = now
         _uiState.update {
             it.copy(
                 playbackMode = newMode,
@@ -1328,7 +1324,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
             if (fadeDelayMs > 0L) delay(fadeDelayMs)
             val cfg = _uiState.value.settings
             when (cfg.outputMode) {
-                OutputMode.SONOS -> executeSonosSwitch(newMode)
+                OutputMode.SONOS -> executeSonosSwitch(newMode, rollbackMode = previousMode)
                 OutputMode.DLNA_SPOTIFY_CONNECT -> executeDlnaSpotifySwitch(newMode)
                 OutputMode.CHROMECAST -> executeChromecastSwitch(newMode)
                 OutputMode.PHONE_BLUETOOTH -> {
@@ -1538,13 +1534,15 @@ class Radio2Engine private constructor(private val appContext: Context) {
         }
     }
 
-    private fun executeSonosSwitch(targetMode: PlaybackMode) {
+    private fun executeSonosSwitch(targetMode: PlaybackMode, rollbackMode: PlaybackMode? = null) {
         val cfg = _uiState.value.settings
         if (cfg.sonosSpeakerIp.isBlank()) {
             addLog("error", "Geen Sonos-speaker gekozen in instellingen.")
             return
         }
-        runCatching {
+        _uiState.update { it.copy(lastSwitchError = "") }
+
+        fun attemptSwitch() {
             if (targetMode == PlaybackMode.RADIO) {
                 val label = sonosController.playRadio(
                     speakerIp = cfg.sonosSpeakerIp,
@@ -1566,47 +1564,47 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 )
                 addLog("info", "Sonos (${cfg.sonosSpeakerName}) speelt '${cfg.sonosFavoriteTitle}' ($detail)")
             }
-        }.onFailure { err ->
-            addLog("error", "Sonos fout: ${err.message}")
+        }
+
+        var lastError: Throwable? = null
+        for (attempt in 1..2) {
+            val res = runCatching { attemptSwitch() }
+            if (res.isSuccess) {
+                return
+            }
+            lastError = res.exceptionOrNull()
+            if (attempt == 1) {
+                addLog("info", "Sonos tijdelijk onbereikbaar, nogmaals proberen via Wi-Fi...")
+                runCatching { Thread.sleep(1500L) }
+            }
+        }
+
+        val errMsg = lastError?.message ?: "Onbekende Sonos-fout"
+        addLog("error", "Sonos fout: $errMsg")
+        _uiState.update { st ->
+            val revertedMode = if (rollbackMode != null && rollbackMode != targetMode) {
+                stateMachine.commitModeSwitch(rollbackMode, System.currentTimeMillis())
+                rollbackMode
+            } else {
+                st.playbackMode
+            }
+            st.copy(
+                playbackMode = revertedMode,
+                lastSwitchError = "Sonos niet bereikbaar: $errMsg",
+            )
         }
     }
 
     private fun checkSafetyNet(now: Long) {
-        val st = _uiState.value
-        if (st.playbackMode != PlaybackMode.COMMERCIAL || commercialStartedAtMs == null) return
-
-        if (st.newsStage == NewsStage.NEWS_TRAFFIC && newsStartedAtMs != null) {
-            if (now - (newsStartedAtMs ?: now) >= 300_000L) {
-                switchMode(
-                    newMode = PlaybackMode.RADIO,
-                    reason = "Geen 2e reclameblok binnen 5 min na outro 1 -> automatisch terug naar Radio 2",
-                    eventType = "safety",
-                    fadeDelayMs = 0L,
-                )
-            }
-        } else {
-            val timeoutMs = (st.settings.safetyTimeoutMinutes * 60_000f).toLong()
-            val base = phaseStartedAtMs ?: commercialStartedAtMs ?: now
-            if (timeoutMs > 0L && now - base >= timeoutMs) {
-                switchMode(
-                    newMode = PlaybackMode.RADIO,
-                    reason = "Automatisch teruggeschakeld na ${st.settings.safetyTimeoutMinutes} min naar Radio 2",
-                    eventType = "safety",
-                    fadeDelayMs = 0L,
-                )
-            }
+        val action = stateMachine.evaluateSafetyNet(now, _uiState.value.settings.safetyTimeoutMinutes)
+        if (action is SwitchAction.SwitchToMode) {
+            switchMode(
+                newMode = action.newMode,
+                reason = action.reason,
+                eventType = action.eventType,
+                fadeDelayMs = action.fadeDelayMs,
+            )
         }
-    }
-
-    private fun computeSafetyRemainingSec(now: Long): Int? {
-        val st = _uiState.value
-        if (st.playbackMode != PlaybackMode.COMMERCIAL || commercialStartedAtMs == null) return null
-        if (st.newsStage == NewsStage.NEWS_TRAFFIC && newsStartedAtMs != null) {
-            return max(0L, (300_000L - (now - (newsStartedAtMs ?: now))) / 1000L).toInt()
-        }
-        val timeoutMs = (st.settings.safetyTimeoutMinutes * 60_000f).toLong()
-        val base = phaseStartedAtMs ?: commercialStartedAtMs ?: now
-        return max(0L, (timeoutMs - (now - base)) / 1000L).toInt()
     }
 
     private fun getPeakScore(window: ArrayDeque<Pair<Long, Float>>, fallback: Float, now: Long): Float {
@@ -1634,16 +1632,15 @@ class Radio2Engine private constructor(private val appContext: Context) {
             }
 
         fun isTopOfHourNewsWindow(minute: Int = Calendar.getInstance().get(Calendar.MINUTE)): Boolean =
-            minute >= 58 || minute <= 2
+            SwitchStateMachine.isTopOfHourNewsWindow(minute)
 
         fun isCommercialWindow(minute: Int = Calendar.getInstance().get(Calendar.MINUTE)): Boolean =
-            minute >= 54 || minute <= 12
+            SwitchStateMachine.isCommercialWindow(minute)
 
-        fun effectiveIntroThreshold(base: Float, minute: Int = Calendar.getInstance().get(Calendar.MINUTE)): Float =
-            if (isCommercialWindow(minute)) {
-                (base - 0.02f).coerceAtLeast(0.38f)
-            } else {
-                (base + 0.05f).coerceAtMost(0.65f)
-            }
+        fun effectiveIntroThreshold(
+            base: Float,
+            minute: Int = Calendar.getInstance().get(Calendar.MINUTE),
+            hour: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+        ): Float = SwitchStateMachine.effectiveIntroThreshold(base, hour, minute)
     }
 }

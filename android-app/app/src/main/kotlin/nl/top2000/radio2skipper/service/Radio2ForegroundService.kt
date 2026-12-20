@@ -8,6 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.VolumeProvider
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -25,6 +28,7 @@ import nl.top2000.radio2skipper.model.NewsStage
 import nl.top2000.radio2skipper.model.OutputMode
 import nl.top2000.radio2skipper.model.PlaybackMode
 import nl.top2000.radio2skipper.model.RadioUiState
+import nl.top2000.radio2skipper.net.WifiNetworkBinder
 
 /**
  * Foreground mediaPlayback service so Radio 2 live detection and delayed streaming
@@ -35,6 +39,8 @@ class Radio2ForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var mediaSession: MediaSession? = null
+    private var remoteVolumeProvider: VolumeProvider? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -72,13 +78,25 @@ class Radio2ForegroundService : Service() {
 
         serviceScope.launch {
             engine.uiState
-                .distinctUntilChangedBy { Triple(it.playbackMode, it.newsStage, it.isRunning) }
+                .distinctUntilChangedBy {
+                    listOf(
+                        it.playbackMode,
+                        it.newsStage,
+                        it.isRunning,
+                        it.settings.outputMode,
+                        it.sonosVolume,
+                        it.chromecastVolume,
+                        it.spotifyConnectVolume,
+                    )
+                }
                 .collect { st ->
                     if (!st.isRunning) {
+                        releaseMediaSession()
                         releaseLocks()
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     } else {
+                        syncRemoteVolumeSession(engine, st)
                         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                         nm.notify(NOTIF_ID, buildNotification(st))
                     }
@@ -89,9 +107,73 @@ class Radio2ForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        releaseMediaSession()
         releaseLocks()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    /**
+     * Exposes a remote [VolumeProvider] via [MediaSession] whenever an external Wi-Fi speaker
+     * (Sonos, Chromecast, WiFi-speaker) is active so hardware Volume +/- buttons also work
+     * from the lock screen or while using other apps.
+     */
+    private fun syncRemoteVolumeSession(engine: Radio2Engine, st: RadioUiState) {
+        if (st.settings.outputMode == OutputMode.PHONE_BLUETOOTH) {
+            releaseMediaSession()
+            return
+        }
+        val currentVol = engine.getActiveSpeakerVolumePercent()
+        if (mediaSession == null) {
+            val provider = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, 100, currentVol) {
+                override fun onAdjustVolume(direction: Int) {
+                    val delta = when {
+                        direction > 0 -> 5
+                        direction < 0 -> -5
+                        else -> 0
+                    }
+                    if (delta != 0) {
+                        engine.adjustActiveSpeakerVolume(delta)
+                        currentVolume = engine.getActiveSpeakerVolumePercent()
+                    }
+                }
+
+                override fun onSetVolumeTo(volume: Int) {
+                    val clamped = volume.coerceIn(0, 100)
+                    if (engine.setActiveSpeakerVolume(clamped)) {
+                        currentVolume = clamped
+                    }
+                }
+            }
+            val session = MediaSession(this, "Top2000NonStopSpeakerSession").apply {
+                setPlaybackToRemote(provider)
+                setPlaybackState(
+                    PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_PLAYING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                        .setActions(PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP)
+                        .build()
+                )
+                setCallback(object : MediaSession.Callback() {
+                    override fun onStop() {
+                        engine.stopListening()
+                    }
+                })
+                isActive = true
+            }
+            remoteVolumeProvider = provider
+            mediaSession = session
+        } else {
+            runCatching { remoteVolumeProvider?.currentVolume = currentVol }
+        }
+    }
+
+    private fun releaseMediaSession() {
+        runCatching {
+            mediaSession?.isActive = false
+            mediaSession?.release()
+        }
+        mediaSession = null
+        remoteVolumeProvider = null
     }
 
     private fun acquireLocks() {
@@ -115,9 +197,11 @@ class Radio2ForegroundService : Service() {
                 acquire()
             }
         }
+        WifiNetworkBinder.startTracking(this)
     }
 
     private fun releaseLocks() {
+        WifiNetworkBinder.stopTracking(this)
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
         wakeLock = null

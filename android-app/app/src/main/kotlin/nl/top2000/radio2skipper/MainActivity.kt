@@ -2,6 +2,7 @@ package nl.top2000.radio2skipper
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import nl.top2000.radio2skipper.model.OutputMode
 import nl.top2000.radio2skipper.service.Radio2Engine
 import nl.top2000.radio2skipper.ui.DashboardScreen
 import nl.top2000.radio2skipper.ui.SetupWizardScreen
@@ -56,6 +58,24 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         Radio2Engine.getInstance(this).onAppResumed(this)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val engine = Radio2Engine.getInstance(this)
+            val st = engine.uiState.value
+            if (st.isRunning && st.settings.outputMode != OutputMode.PHONE_BLUETOOTH) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_VOLUME_UP -> {
+                        if (engine.adjustActiveSpeakerVolume(+5)) return true
+                    }
+                    KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                        if (engine.adjustActiveSpeakerVolume(-5)) return true
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {

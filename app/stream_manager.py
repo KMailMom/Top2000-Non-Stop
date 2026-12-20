@@ -789,10 +789,14 @@ class RadioStreamManager:
         return cur.minute >= 54 or cur.minute <= 12
 
     def _effective_intro_threshold(self, dt: datetime | None = None) -> float:
-        """Adaptive intro threshold: 43% in :54-:12 (above outro cross-bleed <=39%), 50% mid-hour."""
+        """Adaptive intro threshold calibrated on 10 day+night NPO Radio 2 replays:
+        - Daytime/evening (06:00-23:59) inside :54-:12: base - 8% (min 36%, default 37%)
+        - Overnight (00:00-05:59) or mid-hour (:13-:53): base + 5% (max 65%, default 50%).
+        """
+        cur = dt or datetime.now()
         base = float(self.config.get("intro_threshold", 0.45))
-        if self._is_commercial_window(dt):
-            return max(0.38, round(base - 0.02, 3))
+        if cur.hour >= 6 and self._is_commercial_window(cur):
+            return max(0.36, round(base - 0.08, 3))
         return min(0.65, round(base + 0.05, 3))
 
     def _update_spot_pause_tracker(self, now: float, silence_ms: int) -> int:
@@ -977,7 +981,9 @@ class RadioStreamManager:
         since_switch = now - self._last_switch_at
 
         if self.mode == "radio":
-            if intro_score >= intro_thresh and since_switch >= cooldown:
+            base_intro = float(self.config.get("intro_threshold", 0.45))
+            intro_dominates = (intro_score >= outro_score + 0.03) or (intro_score >= base_intro)
+            if intro_score >= intro_thresh and intro_dominates and since_switch >= cooldown:
                 fade_delay_ms = int(max(0.0, delay_s - crossfade_s) * 1000)
                 self._switch_mode(
                     "commercial",
