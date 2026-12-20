@@ -141,6 +141,18 @@
         </button>
       </div>
 
+      <!-- Smart mid-commercial start suggestion (daytime :57-:07 only) -->
+      <div id="commercialSuggestCard" class="spotify-notice-card hidden" role="status">
+        <div class="spotify-notice-text">
+          <strong>Hoor je nu reclame op Radio 2?</strong>
+          <span>Schakel alvast naar Spotify — keert na de outro vanzelf terug naar Radio 2.</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <button id="btnAcceptCommercialSuggest" class="btn btn-xs btn-primary" type="button">Spotify</button>
+          <button id="btnDismissCommercialSuggest" class="btn btn-xs btn-outline" type="button" aria-label="Sluiten">✕</button>
+        </div>
+      </div>
+
       <!-- Inline Spotify/Sonos readiness callout (auto-hides once ready) -->
       <div id="spotifyNoticeCard" class="spotify-notice-card hidden" role="status">
         <div class="spotify-notice-text">

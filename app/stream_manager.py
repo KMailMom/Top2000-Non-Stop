@@ -219,6 +219,7 @@ class RadioStreamManager:
         self._last_outro_heard_at: float = 0.0
         self._news_stage: str = ""  # "" | "news_traffic" | "second_block"
         self._news_started_at: float | None = None
+        self._started_mid_commercial: bool = False
 
         # Daily stats & event log
         self.blocks_skipped: int = 0
@@ -550,9 +551,13 @@ class RadioStreamManager:
         score: float | None = None,
         jingle: str | None = None,
         now_override: float | None = None,
+        dt_override: datetime | None = None,
+        is_mid_break: bool = False,
     ) -> None:
         now = time.monotonic() if now_override is None else now_override
         prev_mode = self.mode
+        cur_min = (dt_override or datetime.now()).minute
+        already_after_news = 2 <= cur_min <= 12
 
         if prev_mode == "commercial" and self._commercial_started_at is not None:
             self.total_commercial_seconds += max(0.0, now - self._commercial_started_at)
@@ -563,17 +568,32 @@ class RadioStreamManager:
             self._news_started_at = None
 
         if new_mode == "manual_spotify":
-            self._outros_heard_in_break = 0
-            self._news_stage = ""
             self._news_started_at = None
+            self._started_mid_commercial = True
+            if already_after_news:
+                self._outros_heard_in_break = 1
+                self._news_stage = "second_block"
+            else:
+                self._outros_heard_in_break = 0
+                self._news_stage = ""
 
         if new_mode == "commercial":
             self._commercial_started_at = now
             self._phase_started_at = now
-            self._outros_heard_in_break = 0
-            self._news_stage = ""
+            self._started_mid_commercial = is_mid_break
+            if not is_mid_break:
+                self._last_intro_heard_at = now
             self._news_started_at = None
+            if already_after_news:
+                self._outros_heard_in_break = 1
+                self._news_stage = "second_block"
+            else:
+                self._outros_heard_in_break = 0
+                self._news_stage = ""
             self.blocks_skipped += 1
+
+        if new_mode == "radio":
+            self._started_mid_commercial = False
 
         self.mode = new_mode
         self._last_switch_at = now
@@ -748,15 +768,24 @@ class RadioStreamManager:
             except Exception as exc:
                 logger.warning("Kon Sonos niet pauzeren: %s", exc)
 
-    def set_manual_mode(self, target_mode: str) -> dict[str, Any]:
-        if target_mode not in ("radio", "manual_spotify"):
+    def set_manual_mode(self, target_mode: str, mid_break: bool = False) -> dict[str, Any]:
+        if target_mode not in ("radio", "manual_spotify", "commercial"):
             raise ValueError("Ongeldige modus")
-        if target_mode == "manual_spotify":
+        if target_mode == "commercial":
+            self._switch_mode(
+                "commercial",
+                "Direct naar Spotify (lopend reclameblok) — keert bij outro automatisch terug naar Radio 2",
+                "manual",
+                fade_start_delay_ms=0,
+                is_mid_break=mid_break,
+            )
+        elif target_mode == "manual_spotify":
             self._switch_mode(
                 "manual_spotify",
                 "Handmatig overgeschakeld naar Spotify",
                 "manual",
                 fade_start_delay_ms=0,
+                is_mid_break=True,
             )
         else:
             self._switch_mode(
@@ -994,6 +1023,7 @@ class RadioStreamManager:
                     score=intro_score,
                     jingle=res["intro_name"],
                     now_override=now,
+                    dt_override=dt_override,
                 )
 
         elif self.mode in ("commercial", "manual_spotify"):
@@ -1041,7 +1071,7 @@ class RadioStreamManager:
             # Require >= 20s in active commercial phase (Block 1 or Block 2) and >= 10s since
             # any intro match so an intro jingle tail (~50% outro score 1s later) never triggers Outro 2/2.
             elif outro_score >= outro_thresh and since_switch >= 5.0 and (now - self._last_outro_heard_at) >= 10.0:
-                min_phase_s = 20.0 if self.mode == "commercial" else 5.0
+                min_phase_s = 20.0 if (self.mode == "commercial" and not self._started_mid_commercial) else 5.0
                 phase_base = self._phase_started_at if self._phase_started_at is not None else self._last_switch_at
                 if (now - phase_base) >= min_phase_s and (now - self._last_intro_heard_at) >= 10.0:
                     fade_delay_ms = int(max(0.0, delay_s - crossfade_s * 0.6) * 1000)

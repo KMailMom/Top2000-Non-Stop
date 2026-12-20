@@ -21,8 +21,8 @@ android {
     applicationId = "nl.top2000.radio2skipper"
     minSdk = 26
     targetSdk = 35
-    versionCode = 18
-    versionName = "1.5.3"
+    versionCode = 19
+    versionName = "1.5.4"
   }
 
   signingConfigs {

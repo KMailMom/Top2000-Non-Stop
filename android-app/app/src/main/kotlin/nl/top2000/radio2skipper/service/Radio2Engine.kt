@@ -712,6 +712,12 @@ class Radio2Engine private constructor(private val appContext: Context) {
 
     fun startListening() {
         if (_uiState.value.isRunning) return
+        val cal = Calendar.getInstance()
+        val suggestCommercial = SwitchStateMachine.shouldSuggestCommercialSwitch(
+            hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+            minuteOfHour = cal.get(Calendar.MINUTE),
+            skipNewsAndTraffic = _uiState.value.settings.skipNewsAndTraffic,
+        )
         _uiState.update {
             it.copy(
                 isRunning = true,
@@ -719,9 +725,16 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 newsStage = NewsStage.NONE,
                 streamStatus = StreamStatus.CONNECTING,
                 streamError = "",
+                showCommercialStartSuggestion = suggestCommercial,
             )
         }
         stateMachine.reset()
+        if (suggestCommercial) {
+            scope.launch {
+                delay(45_000L)
+                _uiState.update { it.copy(showCommercialStartSuggestion = false) }
+            }
+        }
 
         localServer.start()
         startIngestAndTelemetry()
@@ -792,6 +805,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 bufferedSeconds = 0f,
                 safetyRemainingSeconds = null,
                 audioLevel = 0f,
+                showCommercialStartSuggestion = false,
             )
         }
         addLog("info", "Luisteren gestopt")
@@ -928,6 +942,22 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 delay(1500L)
             }
         }
+    }
+
+    fun dismissCommercialSuggestion() {
+        _uiState.update { it.copy(showCommercialStartSuggestion = false) }
+    }
+
+    fun acceptCommercialSuggestion() {
+        _uiState.update { it.copy(showCommercialStartSuggestion = false) }
+        if (!_uiState.value.isRunning || _uiState.value.playbackMode != PlaybackMode.RADIO) return
+        switchMode(
+            newMode = PlaybackMode.COMMERCIAL,
+            reason = "Direct naar Spotify (lopend reclameblok) — keert bij outro automatisch terug naar Radio 2",
+            eventType = "manual",
+            fadeDelayMs = 0L,
+            isMidBreakStart = true,
+        )
     }
 
     fun toggleManualMode() {
@@ -1288,10 +1318,17 @@ class Radio2Engine private constructor(private val appContext: Context) {
         reason: String,
         eventType: String,
         fadeDelayMs: Long,
+        isMidBreakStart: Boolean = false,
     ) {
         val now = System.currentTimeMillis()
         val previousMode = _uiState.value.playbackMode
-        val closedCommercialMs = stateMachine.commitModeSwitch(newMode, now)
+        val curMinute = Calendar.getInstance().get(Calendar.MINUTE)
+        val closedCommercialMs = stateMachine.commitModeSwitch(
+            newMode = newMode,
+            nowMs = now,
+            minuteOfHour = curMinute,
+            isMidBreakStart = isMidBreakStart,
+        )
 
         if (closedCommercialMs > 0L) {
             cumulativeCommercialMs += closedCommercialMs
@@ -1311,8 +1348,9 @@ class Radio2Engine private constructor(private val appContext: Context) {
         _uiState.update {
             it.copy(
                 playbackMode = newMode,
-                newsStage = NewsStage.NONE,
+                newsStage = stateMachine.newsStage,
                 blocksSkipped = blocksSkipped,
+                showCommercialStartSuggestion = false,
             )
         }
         addLog(eventType, reason)

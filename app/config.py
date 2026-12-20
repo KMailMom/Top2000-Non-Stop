@@ -30,7 +30,7 @@ AUDIO_EXTENSIONS = {".mp4", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".w
 DEFAULT_CONFIG: dict[str, Any] = {
     "stream_url": "https://icecast.omroep.nl/radio2-bb-mp3",
     "intro_threshold": 0.45,
-    "outro_threshold": 0.55,
+    "outro_threshold": 0.44,
     "delay_seconds": 4.0,
     "crossfade_seconds": 2.0,
     "safety_timeout_minutes": 8.0,

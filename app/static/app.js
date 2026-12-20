@@ -125,6 +125,9 @@
     spotifyNoticeTitle: document.getElementById("spotifyNoticeTitle"),
     spotifyNoticeDesc: document.getElementById("spotifyNoticeDesc"),
     btnSpotifyNoticeAction: document.getElementById("btnSpotifyNoticeAction"),
+    commercialSuggestCard: document.getElementById("commercialSuggestCard"),
+    btnAcceptCommercialSuggest: document.getElementById("btnAcceptCommercialSuggest"),
+    btnDismissCommercialSuggest: document.getElementById("btnDismissCommercialSuggest"),
     secondaryRadioLine: document.getElementById("secondaryRadioLine"),
 
     // Action Modal (Spotify not ready)
@@ -1198,7 +1201,49 @@
     state.fadeRafId = requestAnimationFrame(step);
   }
 
+  let commercialSuggestTimer = null;
+
+  function shouldSuggestCommercialNow() {
+    const now = new Date();
+    const h = now.getHours();
+    const m = now.getMinutes();
+    if (h >= 0 && h <= 5) return false;
+    const skipNews = Boolean(state.config.skip_news_and_traffic);
+    return skipNews ? (m >= 57 || m <= 7) : (m >= 57 || m === 0 || (m >= 3 && m <= 7));
+  }
+
+  function hideCommercialSuggestion() {
+    if (commercialSuggestTimer) { clearTimeout(commercialSuggestTimer); commercialSuggestTimer = null; }
+    if (el.commercialSuggestCard) el.commercialSuggestCard.classList.add("hidden");
+  }
+
+  function maybeShowCommercialSuggestion() {
+    if (!el.commercialSuggestCard) return;
+    if (!isRadioMode() || !shouldSuggestCommercialNow()) {
+      hideCommercialSuggestion();
+      return;
+    }
+    el.commercialSuggestCard.classList.remove("hidden");
+    if (commercialSuggestTimer) clearTimeout(commercialSuggestTimer);
+    commercialSuggestTimer = setTimeout(hideCommercialSuggestion, 45_000);
+  }
+
+  if (el.btnDismissCommercialSuggest) {
+    el.btnDismissCommercialSuggest.addEventListener("click", hideCommercialSuggestion);
+  }
+  if (el.btnAcceptCommercialSuggest) {
+    el.btnAcceptCommercialSuggest.addEventListener("click", async () => {
+      hideCommercialSuggestion();
+      if (state.outputMode === "browser" && !state.spotifyDeviceId && state.spotifyStatus !== "connecting") {
+        showSpotifyNotReadyModal();
+        return;
+      }
+      await apiPost("/api/mode", { mode: "commercial", mid_break: true }).catch(() => {});
+    });
+  }
+
   function executeAudioSwitch(targetMode, fadeDelayMs, crossfadeMs, newTrack) {
+    if (targetMode !== "radio") hideCommercialSuggestion();
     if (state.outputMode === "sonos") return;
     if (state.outputMode === "chromecast") {
       if (!state.chromecastActive) return;
@@ -1253,6 +1298,7 @@
   }
 
   async function stopBrowserAudio() {
+    hideCommercialSuggestion();
     state.listening = false;
     cancelPendingFade();
     el.radioAudio.pause();
@@ -1285,6 +1331,8 @@
         await stopBrowserAudio();
         showSpotifyNotReadyModal(res?.error || "");
       }
+    } else {
+      maybeShowCommercialSuggestion();
     }
   }
 
@@ -1296,8 +1344,8 @@
       }
       el.btnStartStop.disabled = true;
       try {
-        if (!state.sonosActive) { await apiPost("/api/sonos/start"); state.sonosActive = true; }
-        else { await apiPost("/api/sonos/stop"); state.sonosActive = false; }
+        if (!state.sonosActive) { await apiPost("/api/sonos/start"); state.sonosActive = true; maybeShowCommercialSuggestion(); }
+        else { await apiPost("/api/sonos/stop"); state.sonosActive = false; hideCommercialSuggestion(); }
       } catch (err) {
         showSpotifyNotReadyModal(`Kon Sonos niet bedienen: ${err.message}`);
       } finally {

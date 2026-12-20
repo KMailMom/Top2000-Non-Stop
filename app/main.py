@@ -48,6 +48,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 class ModeRequest(BaseModel):
     mode: str
+    mid_break: bool = False
 
 
 class SonosVolumeRequest(BaseModel):
@@ -118,7 +119,7 @@ async def reload_jingles():
 @app.post("/api/mode")
 async def set_mode(req: ModeRequest):
     try:
-        snapshot = manager.set_manual_mode(req.mode)
+        snapshot = manager.set_manual_mode(req.mode, mid_break=req.mid_break)
         return {"ok": True, "state": snapshot}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

@@ -10,7 +10,7 @@ class SwitchStateMachineTest {
 
     private val defaultCfg = SwitchPolicyConfig(
         introThreshold = 0.45f,
-        outroThreshold = 0.48f,
+        outroThreshold = 0.44f,
         skipNewsAndTraffic = true,
         safetyTimeoutMinutes = 8.0f,
     )
@@ -165,5 +165,59 @@ class SwitchStateMachineTest {
         // 09:05:30 (201s later) Real Outro 2/2 (68%) -> returns to RADIO!
         val realOutro = sm.evaluateDetection(DetectionTickInput(548_000L, 9, 5, 0.05f, "", 0.68f, "outro.wav", 0), defaultCfg)
         assertTrue(realOutro is SwitchAction.SwitchToMode && realOutro.newMode == PlaybackMode.RADIO)
+    }
+
+    @Test
+    fun `joining at 12_02 Block 2 intro ignores outro-front false intro at 12_06 and returns on 47 percent outro`() {
+        val sm = SwitchStateMachine()
+        // 12:02:20 Intro of Block 2 (minuteOfHour = 2 -> already after news!)
+        sm.commitModeSwitch(PlaybackMode.COMMERCIAL, nowMs = 100_000L, minuteOfHour = 2)
+        assertEquals(NewsStage.SECOND_BLOCK, sm.newsStage)
+
+        // 12:06:03 (223s later) Front of real Outro scores 38% on intro -> MUST NOT trigger Block 2 fallback!
+        val frontTick = sm.evaluateDetection(
+            DetectionTickInput(323_000L, 12, 6, introScore = 0.38f, "intro.wav", outroScore = 0.25f, "outro.wav", 0),
+            defaultCfg,
+        )
+        assertEquals(SwitchAction.None, frontTick)
+
+        // 12:06:04 (1s later) Real Outro peaks at 47% (>= 44% default) -> returns straight to RADIO!
+        val outroTick = sm.evaluateDetection(
+            DetectionTickInput(324_000L, 12, 6, introScore = 0.05f, "", outroScore = 0.47f, "outro.wav", 0),
+            defaultCfg,
+        )
+        assertTrue(outroTick is SwitchAction.SwitchToMode && outroTick.newMode == PlaybackMode.RADIO)
+    }
+
+    @Test
+    fun `manual or suggested switch to Spotify mid-Block 2 at 12_04 returns on first outro`() {
+        val sm = SwitchStateMachine()
+        // User taps Spotify manually (or suggestion banner) at 12:04
+        sm.commitModeSwitch(PlaybackMode.MANUAL_MUSIC, nowMs = 100_000L, minuteOfHour = 4, isMidBreakStart = true)
+        assertEquals(NewsStage.SECOND_BLOCK, sm.newsStage)
+
+        // Even 180s later, outro front scoring 39% intro must NOT trigger Block 2 fallback
+        assertEquals(
+            SwitchAction.None,
+            sm.evaluateDetection(DetectionTickInput(280_000L, 12, 7, 0.39f, "intro.wav", 0.20f, "", 0), defaultCfg),
+        )
+        // 12:07:01 Real Outro peaks at 46% -> returns straight to RADIO!
+        val ret = sm.evaluateDetection(DetectionTickInput(281_000L, 12, 7, 0.05f, "", 0.46f, "outro.wav", 0), defaultCfg)
+        assertTrue(ret is SwitchAction.SwitchToMode && ret.newMode == PlaybackMode.RADIO)
+    }
+
+    @Test
+    fun `commercial start suggestion only triggers daytime in hourly break window`() {
+        // Daytime with skipNews ON -> :57..:07
+        assertTrue(SwitchStateMachine.shouldSuggestCommercialSwitch(12, 58, skipNewsAndTraffic = true))
+        assertTrue(SwitchStateMachine.shouldSuggestCommercialSwitch(12, 1, skipNewsAndTraffic = true))
+        assertTrue(SwitchStateMachine.shouldSuggestCommercialSwitch(12, 4, skipNewsAndTraffic = true))
+        assertEquals(false, SwitchStateMachine.shouldSuggestCommercialSwitch(12, 30, skipNewsAndTraffic = true))
+        // Daytime with skipNews OFF -> :57..:00 and :03..:07 (not :01..:02 news)
+        assertEquals(false, SwitchStateMachine.shouldSuggestCommercialSwitch(12, 1, skipNewsAndTraffic = false))
+        assertTrue(SwitchStateMachine.shouldSuggestCommercialSwitch(12, 4, skipNewsAndTraffic = false))
+        // Night (00:00-05:59) -> NEVER suggest
+        assertEquals(false, SwitchStateMachine.shouldSuggestCommercialSwitch(2, 59, skipNewsAndTraffic = true))
+        assertEquals(false, SwitchStateMachine.shouldSuggestCommercialSwitch(3, 4, skipNewsAndTraffic = true))
     }
 }

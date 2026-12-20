@@ -10,7 +10,7 @@ import kotlin.math.max
  */
 data class SwitchPolicyConfig(
     val introThreshold: Float = 0.45f,
-    val outroThreshold: Float = 0.48f,
+    val outroThreshold: Float = 0.44f,
     val skipNewsAndTraffic: Boolean = true,
     val safetyTimeoutMinutes: Float = 8.0f,
     val delaySeconds: Float = 4.0f,
@@ -63,6 +63,8 @@ class SwitchStateMachine {
         private set
     var outrosHeardInBreak: Int = 0
         private set
+    var startedMidCommercial: Boolean = false
+        private set
 
     fun reset() {
         playbackMode = PlaybackMode.RADIO
@@ -74,10 +76,23 @@ class SwitchStateMachine {
         lastIntroHeardAtMs = 0L
         lastOutroHeardAtMs = 0L
         outrosHeardInBreak = 0
+        startedMidCommercial = false
     }
 
-    /** Record an accepted mode switch (automatic, manual, or simulated) and return commercial ms elapsed if leaving COMMERCIAL. */
-    fun commitModeSwitch(newMode: PlaybackMode, nowMs: Long): Long {
+    /**
+     * Record an accepted mode switch (automatic, manual, mid-break suggestion, or simulated)
+     * and return commercial ms elapsed if leaving COMMERCIAL.
+     *
+     * When entering COMMERCIAL or MANUAL_MUSIC between :02 and :12 (i.e. already after the
+     * top-of-hour news), immediately mark the break as SECOND_BLOCK so the next outro
+     * always returns directly to Radio 2 and the Block-2 fallback can never misfire on an outro.
+     */
+    fun commitModeSwitch(
+        newMode: PlaybackMode,
+        nowMs: Long,
+        minuteOfHour: Int = -1,
+        isMidBreakStart: Boolean = false,
+    ): Long {
         var closedCommercialMs = 0L
         if (playbackMode == PlaybackMode.COMMERCIAL && commercialStartedAtMs != null) {
             closedCommercialMs = max(0L, nowMs - (commercialStartedAtMs ?: nowMs))
@@ -86,19 +101,39 @@ class SwitchStateMachine {
             newsStartedAtMs = null
             outrosHeardInBreak = 0
         }
+        val alreadyAfterNews = minuteOfHour in 2..12
+        var targetNewsStage = NewsStage.NONE
+
         if (newMode == PlaybackMode.MANUAL_MUSIC) {
             newsStartedAtMs = null
-            outrosHeardInBreak = 0
+            startedMidCommercial = true
+            if (alreadyAfterNews) {
+                outrosHeardInBreak = 1
+                targetNewsStage = NewsStage.SECOND_BLOCK
+            } else {
+                outrosHeardInBreak = 0
+            }
         }
         if (newMode == PlaybackMode.COMMERCIAL) {
             commercialStartedAtMs = nowMs
             phaseStartedAtMs = nowMs
-            lastIntroHeardAtMs = nowMs
+            startedMidCommercial = isMidBreakStart
+            if (!isMidBreakStart) {
+                lastIntroHeardAtMs = nowMs
+            }
             newsStartedAtMs = null
-            outrosHeardInBreak = 0
+            if (alreadyAfterNews) {
+                outrosHeardInBreak = 1
+                targetNewsStage = NewsStage.SECOND_BLOCK
+            } else {
+                outrosHeardInBreak = 0
+            }
+        }
+        if (newMode == PlaybackMode.RADIO) {
+            startedMidCommercial = false
         }
         playbackMode = newMode
-        newsStage = NewsStage.NONE
+        newsStage = targetNewsStage
         lastSwitchAtMs = nowMs
         return closedCommercialMs
     }
@@ -165,8 +200,9 @@ class SwitchStateMachine {
         // Require >= 20s in the active commercial phase (Block 1 or Block 2) and >= 10s since
         // any intro match so the tail of an intro jingle (which shares the STER melody and can
         // score ~50% on outro 1s later) NEVER triggers a premature return to Radio 2.
-        // For MANUAL_MUSIC (user started mid-commercial), keep a short 5s guard.
-        val minPhaseMs = if (playbackMode == PlaybackMode.COMMERCIAL) 20_000L else 5_000L
+        // For MANUAL_MUSIC or mid-break suggestion starts, keep a short 5s guard so an imminent
+        // outro is still caught cleanly.
+        val minPhaseMs = if (playbackMode == PlaybackMode.COMMERCIAL && !startedMidCommercial) 20_000L else 5_000L
         val phaseBaseMs = phaseStartedAtMs ?: lastSwitchAtMs
         if (
             input.outroScore >= cfg.outroThreshold &&
@@ -277,6 +313,23 @@ class SwitchStateMachine {
         fun isCommercialWindow(minute: Int): Boolean = minute >= 54 || minute <= 12
 
         fun isNightQuietHours(hourOfDay: Int): Boolean = hourOfDay in 0..5
+
+        /**
+         * Suggest switching to Spotify immediately when the user presses Play during daytime/evening
+         * inside the hourly commercial window (never overnight 00:00-05:59).
+         */
+        fun shouldSuggestCommercialSwitch(
+            hourOfDay: Int,
+            minuteOfHour: Int,
+            skipNewsAndTraffic: Boolean,
+        ): Boolean {
+            if (isNightQuietHours(hourOfDay)) return false
+            return if (skipNewsAndTraffic) {
+                minuteOfHour >= 57 || minuteOfHour <= 7
+            } else {
+                minuteOfHour >= 57 || minuteOfHour == 0 || minuteOfHour in 3..7
+            }
+        }
 
         /**
          * Adaptive intro threshold calibrated on 10 day+night NPO Radio 2 replays:

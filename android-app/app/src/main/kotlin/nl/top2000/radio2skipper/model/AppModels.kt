@@ -36,7 +36,7 @@ data class AppSettings(
     val outputMode: OutputMode = OutputMode.SONOS,
     val streamUrl: String = "https://icecast.omroep.nl/radio2-bb-mp3",
     val introThreshold: Float = 0.45f,
-    val outroThreshold: Float = 0.48f,
+    val outroThreshold: Float = 0.44f,
     val delaySeconds: Float = 4.0f,
     val crossfadeSeconds: Float = 2.0f,
     val safetyTimeoutMinutes: Float = 8.0f,
@@ -194,6 +194,7 @@ data class RadioUiState(
     val spotifySleepingWarning: Boolean = false,
     val phoneSpotifyPrimed: Boolean = false,
     val phoneSpotifyWakeSkipped: Boolean = false,
+    val showCommercialStartSuggestion: Boolean = false,
     val lastSwitchError: String = "",
     val settings: AppSettings = AppSettings(),
 )

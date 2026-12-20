@@ -22,10 +22,20 @@ class SettingsRepository(context: Context) {
         if (!prefs.getBoolean(KEY_CALIBRATED_V3, false)) {
             result = result.copy(
                 introThreshold = 0.45f,
-                outroThreshold = 0.48f,
+                outroThreshold = 0.44f,
             )
-            prefs.edit().putBoolean(KEY_CALIBRATED_V3, true).apply()
+            prefs.edit()
+                .putBoolean(KEY_CALIBRATED_V3, true)
+                .putBoolean(KEY_CALIBRATED_V4, true)
+                .apply()
             save(result)
+        } else if (!prefs.getBoolean(KEY_CALIBRATED_V4, false)) {
+            // Migrate untouched 48% outro default to 44% (validated 10/10 on replays + catches 47% live outros)
+            if (kotlin.math.abs(result.outroThreshold - 0.48f) < 0.005f) {
+                result = result.copy(outroThreshold = 0.44f)
+                save(result)
+            }
+            prefs.edit().putBoolean(KEY_CALIBRATED_V4, true).apply()
         }
         return result
     }
@@ -37,5 +47,6 @@ class SettingsRepository(context: Context) {
     companion object {
         private const val KEY_SETTINGS = "app_settings_json"
         private const val KEY_CALIBRATED_V3 = "thresholds_calibrated_v3"
+        private const val KEY_CALIBRATED_V4 = "thresholds_calibrated_v4"
     }
 }
