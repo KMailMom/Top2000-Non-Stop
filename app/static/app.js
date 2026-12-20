@@ -518,32 +518,52 @@
     localStorage.removeItem("sp_expires_at");
   }
 
+  let tokenRefreshPromise = null;
+  let spotifyInitPromise = null;
+  let bootConfigLoaded = false;
+
   async function getValidAccessToken() {
     const accessToken = localStorage.getItem("sp_access_token");
     const expiresAt = Number(localStorage.getItem("sp_expires_at") || "0");
     if (accessToken && Date.now() < expiresAt - 90_000) return accessToken;
 
+    if (tokenRefreshPromise) return tokenRefreshPromise;
+
     const refreshToken = localStorage.getItem("sp_refresh_token");
     const clientId = getClientId();
     if (!refreshToken || !clientId) return null;
 
-    const resp = await fetch("https://accounts.spotify.com/api/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: clientId,
-        grant_type: "refresh_token",
-        refresh_token: refreshToken,
-      }),
+    tokenRefreshPromise = (async () => {
+      try {
+        const resp = await fetch("https://accounts.spotify.com/api/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            client_id: clientId,
+            grant_type: "refresh_token",
+            refresh_token: refreshToken,
+          }),
+        });
+        if (!resp.ok) {
+          // Only wipe tokens if Spotify explicitly rejected the refresh token (400/401)
+          if (resp.status === 400 || resp.status === 401) {
+            clearTokens();
+            updateSpotifyUiDisconnected();
+          }
+          return null;
+        }
+        const data = await resp.json();
+        saveTokens(data);
+        return data.access_token;
+      } catch (_) {
+        // Temporary network hiccup on wake/reopen: keep tokens intact
+        return null;
+      }
+    })().finally(() => {
+      tokenRefreshPromise = null;
     });
-    if (!resp.ok) {
-      clearTokens();
-      updateSpotifyUiDisconnected();
-      return null;
-    }
-    const data = await resp.json();
-    saveTokens(data);
-    return data.access_token;
+
+    return tokenRefreshPromise;
   }
 
   async function spotifyApi(endpoint, options = {}) {
@@ -819,10 +839,20 @@
   // ---------- Spotify Web Playback SDK ----------
   window.onSpotifyWebPlaybackSDKReady = () => {
     state.sdkReady = true;
-    initSpotifyPlayerIfLoggedIn();
+    if (bootConfigLoaded) {
+      initSpotifyPlayerIfLoggedIn();
+    }
   };
 
-  async function initSpotifyPlayerIfLoggedIn() {
+  function initSpotifyPlayerIfLoggedIn() {
+    if (spotifyInitPromise) return spotifyInitPromise;
+    spotifyInitPromise = _runInitSpotifyPlayerIfLoggedIn().finally(() => {
+      spotifyInitPromise = null;
+    });
+    return spotifyInitPromise;
+  }
+
+  async function _runInitSpotifyPlayerIfLoggedIn() {
     const token = await getValidAccessToken();
     if (!token) {
       updateSpotifyUiDisconnected();
@@ -940,8 +970,12 @@
       }
     });
 
+    // Assign synchronously before awaiting connect() so no duplicate player can ever be created
+    state.spotifyPlayer = player;
     const connected = await player.connect();
-    if (connected) state.spotifyPlayer = player;
+    if (!connected && state.spotifyPlayer === player) {
+      state.spotifyPlayer = null;
+    }
   }
 
   function updateSpotifyUiDisconnected() {
@@ -2934,6 +2968,7 @@
     } catch (_) {}
 
     await handleSpotifyCallbackIfPresent();
+    bootConfigLoaded = true;
     connectWebSocket();
     await initSpotifyPlayerIfLoggedIn();
     renderSpotifyReadinessUi();
