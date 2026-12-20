@@ -30,6 +30,7 @@ import nl.top2000.radio2skipper.data.Top2000HistoryRepository
 import nl.top2000.radio2skipper.cast.ChromecastController
 import nl.top2000.radio2skipper.dlna.DlnaController
 import nl.top2000.radio2skipper.model.AppSettings
+import nl.top2000.radio2skipper.net.UpdateChecker
 import nl.top2000.radio2skipper.model.ChromecastDeviceInfo
 import nl.top2000.radio2skipper.model.DlnaDeviceInfo
 import nl.top2000.radio2skipper.model.LogEntry
@@ -189,8 +190,32 @@ class Radio2Engine private constructor(private val appContext: Context) {
             if (spotifyConnect.isLoggedIn()) {
                 refreshSpotifyConnectData()
             }
+            checkForUpdates(manual = false)
         }
         startNowPlayingLoop()
+    }
+
+    fun currentAppVersion(): String = runCatching {
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: "1.6.0"
+    }.getOrDefault("1.6.0")
+
+    fun checkForUpdates(manual: Boolean = false) {
+        scope.launch {
+            val cur = currentAppVersion()
+            val upd = UpdateChecker.checkLatestRelease(cur)
+            if (upd != null) {
+                _uiState.update { it.copy(availableUpdate = upd) }
+                if (manual) {
+                    showToast("Update beschikbaar: v${upd.latestVersion}!")
+                }
+            } else if (manual) {
+                showToast("Je gebruikt al de nieuwste versie (v$cur)")
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { it.copy(availableUpdate = null) }
     }
 
     private fun startNowPlayingLoop() {
@@ -1416,7 +1441,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         )
     }
 
-    private fun executeChromecastSwitch(targetMode: PlaybackMode) {
+    private suspend fun executeChromecastSwitch(targetMode: PlaybackMode) {
         val cfg = _uiState.value.settings
         val castDev = currentChromecastDevice()
         _uiState.update { it.copy(lastSwitchError = "") }
@@ -1452,18 +1477,24 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 }
 
                 // 2. Check whether the Chromecast already shows up in Spotify Connect
+                //    NEVER fall back to a Smartphone or unrelated device ID!
                 fun matchDevice(list: List<nl.top2000.radio2skipper.model.SpotifyDeviceInfo>, hintId: String): nl.top2000.radio2skipper.model.SpotifyDeviceInfo? {
                     if (hintId.isNotBlank()) {
                         list.firstOrNull { it.id == hintId }?.let { return it }
                     }
-                    if (cfg.spotifyConnectDeviceId.isNotBlank()) {
-                        list.firstOrNull { it.id == cfg.spotifyConnectDeviceId }?.let { return it }
-                    }
                     if (castDev != null) {
                         list.firstOrNull { it.name.equals(castDev.name, ignoreCase = true) }?.let { return it }
                         list.firstOrNull {
-                            it.name.contains(castDev.name, ignoreCase = true) ||
-                                castDev.name.contains(it.name, ignoreCase = true)
+                            !it.type.equals("Smartphone", ignoreCase = true) && (
+                                it.name.contains(castDev.name, ignoreCase = true) ||
+                                    castDev.name.contains(it.name, ignoreCase = true)
+                                )
+                        }?.let { return it }
+                    }
+                    if (cfg.spotifyConnectDeviceId.isNotBlank()) {
+                        list.firstOrNull {
+                            it.id == cfg.spotifyConnectDeviceId &&
+                                !it.type.equals("Smartphone", ignoreCase = true)
                         }?.let { return it }
                     }
                     return null
@@ -1483,22 +1514,28 @@ class Radio2Engine private constructor(private val appContext: Context) {
                     wakeDetail = wakeRes.detail
                     addLog("info", "Spotify Cast wake: ok=${wakeRes.accepted} (${wakeRes.detail})")
 
-                    // Poll Spotify Connect up to 3 times while the Chromecast/Google TV registers online
+                    if (wakeDetail.contains("ERROR-LOGIN-FAILED", ignoreCase = true) || wakeDetail.contains("202")) {
+                        throw IllegalStateException(
+                            "Deze Chromecast / Google TV (${castDev.name}) weigert automatische Spotify-login vanuit externe apps (fout 202). " +
+                                "Tip: kies 'Telefoon / Bluetooth' in deze app en cast je telefoonaudio via Google Home → Audio casten — dan gaan zowel Radio 2 als Spotify via je TV!"
+                        )
+                    }
+
+                    // Poll Spotify Connect up to 3 times using cancellable coroutine delay()
                     for (attempt in 1..3) {
-                        Thread.sleep(1300L)
+                        delay(1300L)
                         devices = runCatching { spotifyConnect.listDevices() }.getOrDefault(emptyList())
                         targetDev = matchDevice(devices, wakeDevId)
                         if (targetDev != null) break
                     }
                 }
 
-                val targetId = targetDev?.id ?: wakeDevId.ifBlank { cfg.spotifyConnectDeviceId }
+                val targetId = targetDev?.id ?: wakeDevId
                 if (targetId.isBlank()) {
                     val reasonExtra = if (wakeDetail.isNotBlank()) " ($wakeDetail)" else ""
                     throw IllegalStateException(
                         "Chromecast '${castDev?.name ?: ""}' werd niet zichtbaar in Spotify Connect$reasonExtra. " +
-                            "Tip: Google TV / Nest weigert soms automatische Spotify-login door externe apps — " +
-                            "gebruik dan Google Home → Audio casten met Telefoon/Bluetooth."
+                            "Tip: gebruik Google Home → Audio casten met 'Telefoon / Bluetooth' zodat zowel Radio 2 als Spotify op je TV spelen."
                     )
                 }
 

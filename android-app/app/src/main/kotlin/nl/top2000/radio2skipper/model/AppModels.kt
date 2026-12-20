@@ -149,6 +149,12 @@ data class LogEntry(
     val message: String,
 )
 
+data class UpdateInfo(
+    val latestVersion: String,
+    val downloadUrl: String,
+    val releasePageUrl: String,
+)
+
 data class ScorePoint(
     val intro: Float,
     val outro: Float,
@@ -195,6 +201,7 @@ data class RadioUiState(
     val phoneSpotifyPrimed: Boolean = false,
     val phoneSpotifyWakeSkipped: Boolean = false,
     val showCommercialStartSuggestion: Boolean = false,
+    val availableUpdate: UpdateInfo? = null,
     val lastSwitchError: String = "",
     val settings: AppSettings = AppSettings(),
 )

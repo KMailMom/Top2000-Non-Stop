@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
+APP_VERSION = "1.6.0"
+GITHUB_RELEASES_API = "https://api.github.com/repos/bovaha/Top2000-Non-Stop/releases/latest"
 if IS_FROZEN:
     BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
     BASE_DIR = Path(os.environ.get("LOCALAPPDATA") or str(Path.home())) / "Top2000NonStop"

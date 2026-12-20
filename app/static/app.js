@@ -128,6 +128,10 @@
     commercialSuggestCard: document.getElementById("commercialSuggestCard"),
     btnAcceptCommercialSuggest: document.getElementById("btnAcceptCommercialSuggest"),
     btnDismissCommercialSuggest: document.getElementById("btnDismissCommercialSuggest"),
+    updateBannerCard: document.getElementById("updateBannerCard"),
+    updateBannerTitle: document.getElementById("updateBannerTitle"),
+    btnUpdateDownload: document.getElementById("btnUpdateDownload"),
+    btnDismissUpdate: document.getElementById("btnDismissUpdate"),
     secondaryRadioLine: document.getElementById("secondaryRadioLine"),
 
     // Action Modal (Spotify not ready)
@@ -3008,6 +3012,27 @@
     el.playlistUrlInput.value = "";
   });
 
+  if (el.btnDismissUpdate) {
+    el.btnDismissUpdate.addEventListener("click", () => {
+      if (el.updateBannerCard) el.updateBannerCard.classList.add("hidden");
+    });
+  }
+
+  async function checkForAppUpdate() {
+    try {
+      const resp = await fetch("/api/update-check");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data && data.update_available && el.updateBannerCard) {
+        if (el.updateBannerTitle) el.updateBannerTitle.textContent = `Update beschikbaar: v${data.latest_version}`;
+        if (el.btnUpdateDownload && (data.download_url || data.release_url)) {
+          el.btnUpdateDownload.href = data.download_url || data.release_url;
+        }
+        el.updateBannerCard.classList.remove("hidden");
+      }
+    } catch (_) {}
+  }
+
   // ---------- Boot ----------
   async function boot() {
     try {
@@ -3021,6 +3046,7 @@
     await initSpotifyPlayerIfLoggedIn();
     renderSpotifyReadinessUi();
     renderPlayerHero();
+    checkForAppUpdate();
 
     // Show Setup C automatically on very first visit
     if (localStorage.getItem("top2000_web_setup_done") !== "1") {

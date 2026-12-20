@@ -220,4 +220,45 @@ class SwitchStateMachineTest {
         assertEquals(false, SwitchStateMachine.shouldSuggestCommercialSwitch(2, 59, skipNewsAndTraffic = true))
         assertEquals(false, SwitchStateMachine.shouldSuggestCommercialSwitch(3, 4, skipNewsAndTraffic = true))
     }
+
+    @Test
+    fun `early Outro 1 at minute 57 stays on Spotify for news skip`() {
+        val sm = SwitchStateMachine()
+        sm.commitModeSwitch(PlaybackMode.COMMERCIAL, nowMs = 100_000L, minuteOfHour = 55)
+        // Outro 1 at 16:57:45 -> inside :57-:02 news window -> stays on Spotify (NEWS_TRAFFIC)
+        val o1 = sm.evaluateDetection(DetectionTickInput(265_000L, 16, 57, 0.05f, "", 0.65f, "outro.wav", 0), defaultCfg)
+        assertTrue(o1 is SwitchAction.UpdateNewsStage && o1.stage == NewsStage.NEWS_TRAFFIC)
+        assertEquals(PlaybackMode.COMMERCIAL, sm.playbackMode)
+    }
+
+    @Test
+    fun `intro tail while already in SECOND_BLOCK is blocked by refreshed intro cooldown`() {
+        val sm = SwitchStateMachine()
+        // Already in SECOND_BLOCK (e.g. entered after :02)
+        sm.commitModeSwitch(PlaybackMode.COMMERCIAL, nowMs = 100_000L, minuteOfHour = 3)
+        assertEquals(NewsStage.SECOND_BLOCK, sm.newsStage)
+
+        // Real Intro 2 plays 150s later (48.5%) -> refreshes lastIntroHeardAtMs
+        assertEquals(
+            SwitchAction.None,
+            sm.evaluateDetection(DetectionTickInput(250_000L, 14, 7, 0.485f, "intro.wav", 0.02f, "", 0), defaultCfg),
+        )
+        // 1s later: tail of that intro scores 50.1% on outro -> MUST BE IGNORED!
+        assertEquals(
+            SwitchAction.None,
+            sm.evaluateDetection(DetectionTickInput(251_000L, 14, 7, 0.03f, "", 0.501f, "outro.wav", 0), defaultCfg),
+        )
+        // Real Outro 2 plays 120s later (83%) -> returns to RADIO!
+        val ret = sm.evaluateDetection(DetectionTickInput(371_000L, 14, 9, 0.0f, "", 0.83f, "outro.wav", 0), defaultCfg)
+        assertTrue(ret is SwitchAction.SwitchToMode && ret.newMode == PlaybackMode.RADIO)
+    }
+
+    @Test
+    fun `update checker semver comparison works for v-prefixed and multi-digit versions`() {
+        assertTrue(nl.top2000.radio2skipper.net.UpdateChecker.isNewerVersion("1.6.0", "v1.6.1"))
+        assertTrue(nl.top2000.radio2skipper.net.UpdateChecker.isNewerVersion("1.6.0", "v1.10.0"))
+        assertTrue(nl.top2000.radio2skipper.net.UpdateChecker.isNewerVersion("1.6.0", "2.0.0"))
+        assertEquals(false, nl.top2000.radio2skipper.net.UpdateChecker.isNewerVersion("1.6.0", "v1.6.0"))
+        assertEquals(false, nl.top2000.radio2skipper.net.UpdateChecker.isNewerVersion("1.6.0", "v1.5.4"))
+    }
 }

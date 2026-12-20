@@ -671,6 +671,72 @@ private fun PlayerHomeScreen(
 
             Spacer(Modifier.height(10.dp))
 
+            // Update available banner (checked once at startup via GitHub Releases API)
+            val availUpd = uiState.availableUpdate
+            if (availUpd != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF282112))
+                        .border(1.dp, TopGold.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Update beschikbaar: v${availUpd.latestVersion}",
+                            color = TopGoldLight,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Download de nieuwste APK via GitHub",
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(TopGold)
+                            .clickable {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse(availUpd.downloadUrl),
+                                        )
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "Download",
+                            color = Color(0xFF1A1204),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                    Text(
+                        text = "✕",
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clickable { engine.dismissUpdateBanner() }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
             // Smart mid-commercial start suggestion (daytime :57-:07 only)
             if (uiState.isRunning && isRadioMode && uiState.showCommercialStartSuggestion) {
                 Row(

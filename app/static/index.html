@@ -141,6 +141,18 @@
         </button>
       </div>
 
+      <!-- Update available banner (checked once at startup via GitHub Releases API) -->
+      <div id="updateBannerCard" class="spotify-notice-card hidden" role="status">
+        <div class="spotify-notice-text">
+          <strong id="updateBannerTitle">Update beschikbaar</strong>
+          <span>Download de nieuwste versie via GitHub.</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <a id="btnUpdateDownload" class="btn btn-xs btn-primary" href="https://github.com/bovaha/Top2000-Non-Stop/releases/latest" target="_blank" rel="noopener">Download</a>
+          <button id="btnDismissUpdate" class="btn btn-xs btn-outline" type="button" aria-label="Sluiten">✕</button>
+        </div>
+      </div>
+
       <!-- Smart mid-commercial start suggestion (daytime :57-:07 only) -->
       <div id="commercialSuggestCard" class="spotify-notice-card hidden" role="status">
         <div class="spotify-notice-text">

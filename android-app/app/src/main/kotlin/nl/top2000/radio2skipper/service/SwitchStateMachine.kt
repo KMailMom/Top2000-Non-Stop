@@ -163,12 +163,19 @@ class SwitchStateMachine {
         }
 
         // COMMERCIAL or MANUAL_MUSIC: watch for Block 2 intro, spot-pauses, or Outro
-        val canDetectIntro2 = (
-            (newsStage == NewsStage.NEWS_TRAFFIC && (now - lastOutroHeardAtMs) >= 15_000L) ||
-                (cfg.skipNewsAndTraffic && newsStage == NewsStage.NONE && sinceSwitchSec >= 150f && input.minuteOfHour in 2..12)
-            )
+        // Always record strong intro matches so the tail of an intro jingle 1s later
+        // can NEVER falsely trigger Outro 2/2 even if we are already in SECOND_BLOCK.
+        val isStrongIntro = input.introScore >= cfg.introThreshold && input.introScore > input.outroScore + 0.05f
+        if (isStrongIntro) {
+            lastIntroHeardAtMs = now
+        }
 
-        if (canDetectIntro2 && input.introScore >= effectiveIntro && input.introScore > input.outroScore + 0.05f) {
+        val inNewsBlock2 = newsStage == NewsStage.NEWS_TRAFFIC && (now - lastOutroHeardAtMs) >= 15_000L
+        val fallbackBlock2 = cfg.skipNewsAndTraffic && newsStage == NewsStage.NONE && sinceSwitchSec >= 150f && input.minuteOfHour in 2..12
+        val intro2Qualifies = (inNewsBlock2 && input.introScore >= effectiveIntro && input.introScore > input.outroScore + 0.05f) ||
+            (fallbackBlock2 && isStrongIntro)
+
+        if (intro2Qualifies) {
             outrosHeardInBreak = max(1, outrosHeardInBreak)
             newsStartedAtMs = null
             phaseStartedAtMs = now
@@ -256,7 +263,7 @@ class SwitchStateMachine {
         }
 
         val reason = if (cfg.skipNewsAndTraffic && outrosHeardInBreak == 0 && !inNewsWindow) {
-            "Outro buiten nieuws-venster (:58-:02) herkend ($jingleName, ${(score * 100).toInt()}%) -> Radio 2"
+            "Outro buiten nieuws-venster (:57-:02) herkend ($jingleName, ${(score * 100).toInt()}%) -> Radio 2"
         } else {
             val label = if (cfg.skipNewsAndTraffic && outrosHeardInBreak >= 1) "Outro 2/2" else "Reclame-outro"
             "${prefix}$label herkend ($jingleName, ${(score * 100).toInt()}%) -> Radio 2"
@@ -308,7 +315,7 @@ class SwitchStateMachine {
     }
 
     companion object {
-        fun isTopOfHourNewsWindow(minute: Int): Boolean = minute >= 58 || minute <= 2
+        fun isTopOfHourNewsWindow(minute: Int): Boolean = minute >= 57 || minute <= 2
 
         fun isCommercialWindow(minute: Int): Boolean = minute >= 54 || minute <= 12
 

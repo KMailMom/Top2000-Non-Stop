@@ -808,9 +808,9 @@ class RadioStreamManager:
 
     @staticmethod
     def _is_top_of_hour_news_window(dt: datetime | None = None) -> bool:
-        """True around the top of the hour (:58 through :02), when NPO Radio 2 news & traffic start."""
+        """True around the top of the hour (:57 through :02), when NPO Radio 2 news & traffic start."""
         cur = dt or datetime.now()
-        return cur.minute >= 58 or cur.minute <= 2
+        return cur.minute >= 57 or cur.minute <= 2
 
     @staticmethod
     def _is_commercial_window(dt: datetime | None = None) -> bool:
@@ -1029,14 +1029,17 @@ class RadioStreamManager:
         elif self.mode in ("commercial", "manual_spotify"):
             skip_news = bool(self.config.get("skip_news_and_traffic", False))
             cur_min = (dt_override or datetime.now()).minute
-            # Detect Intro 2 after news/traffic.
-            # If Outro 1 was missed, only allow fallback Intro 2 after :02 (minute 2..12) so an
-            # Outro 1 at :59-:01 can never accidentally masquerade as Intro 2.
-            can_detect_intro2 = (
-                (self._news_stage == "news_traffic" and (now - self._last_outro_heard_at) >= 15.0)
-                or (skip_news and self._news_stage == "" and since_switch >= 150.0 and 2 <= cur_min <= 12)
+            base_intro = float(self.config.get("intro_threshold", 0.45))
+            is_strong_intro = intro_score >= base_intro and intro_score > outro_score + 0.05
+            if is_strong_intro:
+                self._last_intro_heard_at = now
+
+            in_news_block2 = self._news_stage == "news_traffic" and (now - self._last_outro_heard_at) >= 15.0
+            fallback_block2 = skip_news and self._news_stage == "" and since_switch >= 150.0 and 2 <= cur_min <= 12
+            intro2_qualifies = (in_news_block2 and intro_score >= intro_thresh and intro_score > outro_score + 0.05) or (
+                fallback_block2 and is_strong_intro
             )
-            if can_detect_intro2 and intro_score >= intro_thresh and intro_score > outro_score + 0.05:
+            if intro2_qualifies:
                 self._outros_heard_in_break = max(1, self._outros_heard_in_break)
                 self._news_stage = "second_block"
                 self._news_started_at = None

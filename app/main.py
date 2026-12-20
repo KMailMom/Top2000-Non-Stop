@@ -6,12 +6,13 @@ import os
 from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .config import STATIC_DIR
+from .config import APP_VERSION, GITHUB_RELEASES_API, STATIC_DIR
 from .sonos_controller import get_local_ip_for_target
 from .stream_manager import RadioStreamManager
 from .top2000_history import load_top2000_2026
@@ -246,6 +247,68 @@ async def chromecast_wake_spotify(req: ChromecastWakeRequest):
         return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _parse_semver(raw: str) -> tuple[int, ...]:
+    clean = str(raw or "").strip().lstrip("vV").split("-", 1)[0]
+    parts = []
+    for p in clean.split("."):
+        try:
+            parts.append(int(p))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts or [0])
+
+
+def _is_newer_version(current: str, latest: str) -> bool:
+    c = _parse_semver(current)
+    l = _parse_semver(latest)
+    n = max(len(c), len(l))
+    c_pad = c + (0,) * (n - len(c))
+    l_pad = l + (0,) * (n - len(l))
+    return l_pad > c_pad
+
+
+@app.get("/api/update-check")
+async def check_for_updates():
+    fallback_url = "https://github.com/bovaha/Top2000-Non-Stop/releases/latest"
+    try:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+            resp = await client.get(
+                GITHUB_RELEASES_API,
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": f"Top2000NonStop-PC/{APP_VERSION}",
+                },
+            )
+            if resp.status_code != 200:
+                return {"current_version": APP_VERSION, "update_available": False}
+            data = resp.json()
+            tag = str(data.get("tag_name") or "").strip()
+            latest_clean = tag.lstrip("vV")
+            if not latest_clean or not _is_newer_version(APP_VERSION, tag):
+                return {
+                    "current_version": APP_VERSION,
+                    "latest_version": latest_clean or APP_VERSION,
+                    "update_available": False,
+                }
+            html_url = str(data.get("html_url") or fallback_url)
+            exe_url = ""
+            for asset in data.get("assets") or []:
+                name = str(asset.get("name") or "")
+                if name.lower().endswith(".exe"):
+                    exe_url = str(asset.get("browser_download_url") or "")
+                    if exe_url:
+                        break
+            return {
+                "current_version": APP_VERSION,
+                "latest_version": latest_clean,
+                "update_available": True,
+                "download_url": exe_url or html_url,
+                "release_url": html_url,
+            }
+    except Exception:
+        return {"current_version": APP_VERSION, "update_available": False}
 
 
 @app.get("/api/top2000/lookup")
