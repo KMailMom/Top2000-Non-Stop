@@ -142,4 +142,28 @@ class SwitchStateMachineTest {
         val act = sm.evaluateDetection(DetectionTickInput(160_000L, 10, 7, 0.10f, "", 0.72f, "outro.wav", 0), defaultCfg)
         assertTrue(act is SwitchAction.SwitchToMode && act.newMode == PlaybackMode.RADIO)
     }
+
+    @Test
+    fun `second block intro tail scoring 53 percent as outro 1s later is ignored`() {
+        val sm = SwitchStateMachine()
+        // 08:58:02 Block 1 Intro (42%)
+        sm.commitModeSwitch(PlaybackMode.COMMERCIAL, 100_000L)
+
+        // 08:59:54 Outro 1/2 (52%) -> NEWS_TRAFFIC
+        val o1 = sm.evaluateDetection(DetectionTickInput(212_000L, 8, 59, 0.10f, "", 0.52f, "outro.wav", 0), defaultCfg)
+        assertTrue(o1 is SwitchAction.UpdateNewsStage && o1.stage == NewsStage.NEWS_TRAFFIC)
+
+        // 09:02:09 Block 2 Intro (44%) -> SECOND_BLOCK
+        val i2 = sm.evaluateDetection(DetectionTickInput(347_000L, 9, 2, 0.44f, "intro.wav (kern)", 0.15f, "outro.wav", 0), defaultCfg)
+        assertTrue(i2 is SwitchAction.UpdateNewsStage && i2.stage == NewsStage.SECOND_BLOCK)
+
+        // 09:02:10 (1s later!) Tail of Intro 2 scores 53% on outro.wav -> MUST BE IGNORED!
+        val falseOutro = sm.evaluateDetection(DetectionTickInput(348_000L, 9, 2, 0.02f, "", 0.532f, "outro.wav", 0), defaultCfg)
+        assertEquals(SwitchAction.None, falseOutro)
+        assertEquals(PlaybackMode.COMMERCIAL, sm.playbackMode)
+
+        // 09:05:30 (201s later) Real Outro 2/2 (68%) -> returns to RADIO!
+        val realOutro = sm.evaluateDetection(DetectionTickInput(548_000L, 9, 5, 0.05f, "", 0.68f, "outro.wav", 0), defaultCfg)
+        assertTrue(realOutro is SwitchAction.SwitchToMode && realOutro.newMode == PlaybackMode.RADIO)
+    }
 }

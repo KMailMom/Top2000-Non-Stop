@@ -215,6 +215,7 @@ class RadioStreamManager:
         self._phase_started_at: float | None = None
         self._last_switch_at: float = 0.0
         self._outros_heard_in_break: int = 0
+        self._last_intro_heard_at: float = 0.0
         self._last_outro_heard_at: float = 0.0
         self._news_stage: str = ""  # "" | "news_traffic" | "second_block"
         self._news_started_at: float | None = None
@@ -1010,6 +1011,7 @@ class RadioStreamManager:
                 self._news_stage = "second_block"
                 self._news_started_at = None
                 self._phase_started_at = now
+                self._last_intro_heard_at = now
                 ev = self._add_event(
                     "intro",
                     f"2e reclame-intro herkend ({res['intro_name']}, {int(intro_score * 100)}%) na nieuws/verkeer — blijft op Spotify tot 2e outro",
@@ -1036,21 +1038,21 @@ class RadioStreamManager:
                 )
                 self._broadcast({"type": "event", "event": ev})
 
-            # Allow outro detection after >= 5s in commercial mode AND >= 10s after a previous outro
-            if (
-                outro_score >= outro_thresh
-                and since_switch >= 5.0
-                and (now - self._last_outro_heard_at) >= 10.0
-            ):
-                fade_delay_ms = int(max(0.0, delay_s - crossfade_s * 0.6) * 1000)
-                self._handle_outro_during_commercial(
-                    now,
-                    outro_score,
-                    res["outro_name"],
-                    fade_delay_ms,
-                    is_simulation=False,
-                    current_dt=dt_override,
-                )
+            # Require >= 20s in active commercial phase (Block 1 or Block 2) and >= 10s since
+            # any intro match so an intro jingle tail (~50% outro score 1s later) never triggers Outro 2/2.
+            elif outro_score >= outro_thresh and since_switch >= 5.0 and (now - self._last_outro_heard_at) >= 10.0:
+                min_phase_s = 20.0 if self.mode == "commercial" else 5.0
+                phase_base = self._phase_started_at if self._phase_started_at is not None else self._last_switch_at
+                if (now - phase_base) >= min_phase_s and (now - self._last_intro_heard_at) >= 10.0:
+                    fade_delay_ms = int(max(0.0, delay_s - crossfade_s * 0.6) * 1000)
+                    self._handle_outro_during_commercial(
+                        now,
+                        outro_score,
+                        res["outro_name"],
+                        fade_delay_ms,
+                        is_simulation=False,
+                        current_dt=dt_override,
+                    )
 
     async def _telemetry_loop(self) -> None:
         """Broadcast live telemetry at 5 Hz and enforce the safety-net timeout."""

@@ -57,6 +57,8 @@ class SwitchStateMachine {
         private set
     var lastSwitchAtMs: Long = 0L
         private set
+    var lastIntroHeardAtMs: Long = 0L
+        private set
     var lastOutroHeardAtMs: Long = 0L
         private set
     var outrosHeardInBreak: Int = 0
@@ -69,6 +71,7 @@ class SwitchStateMachine {
         phaseStartedAtMs = null
         newsStartedAtMs = null
         lastSwitchAtMs = 0L
+        lastIntroHeardAtMs = 0L
         lastOutroHeardAtMs = 0L
         outrosHeardInBreak = 0
     }
@@ -90,6 +93,7 @@ class SwitchStateMachine {
         if (newMode == PlaybackMode.COMMERCIAL) {
             commercialStartedAtMs = nowMs
             phaseStartedAtMs = nowMs
+            lastIntroHeardAtMs = nowMs
             newsStartedAtMs = null
             outrosHeardInBreak = 0
         }
@@ -133,6 +137,7 @@ class SwitchStateMachine {
             outrosHeardInBreak = max(1, outrosHeardInBreak)
             newsStartedAtMs = null
             phaseStartedAtMs = now
+            lastIntroHeardAtMs = now
             newsStage = NewsStage.SECOND_BLOCK
             return SwitchAction.UpdateNewsStage(
                 stage = NewsStage.SECOND_BLOCK,
@@ -157,9 +162,17 @@ class SwitchStateMachine {
             )
         }
 
+        // Require >= 20s in the active commercial phase (Block 1 or Block 2) and >= 10s since
+        // any intro match so the tail of an intro jingle (which shares the STER melody and can
+        // score ~50% on outro 1s later) NEVER triggers a premature return to Radio 2.
+        // For MANUAL_MUSIC (user started mid-commercial), keep a short 5s guard.
+        val minPhaseMs = if (playbackMode == PlaybackMode.COMMERCIAL) 20_000L else 5_000L
+        val phaseBaseMs = phaseStartedAtMs ?: lastSwitchAtMs
         if (
             input.outroScore >= cfg.outroThreshold &&
             sinceSwitchSec >= 5f &&
+            (now - phaseBaseMs) >= minPhaseMs &&
+            (now - lastIntroHeardAtMs) >= 10_000L &&
             (now - lastOutroHeardAtMs) >= 10_000L
         ) {
             val fadeDelayMs = if (cfg.isExternalNetworkSpeaker) {
