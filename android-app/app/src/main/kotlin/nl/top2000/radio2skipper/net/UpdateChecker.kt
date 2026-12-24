@@ -10,8 +10,10 @@ import java.net.URL
  * Performs a single read-only GET to the public GitHub Releases API; zero tracking, zero extra permissions.
  */
 object UpdateChecker {
-    private const val LATEST_RELEASE_API = "https://api.github.com/repos/bovaha/Top2000-Non-Stop/releases/latest"
-    private const val FALLBACK_RELEASE_URL = "https://github.com/bovaha/Top2000-Non-Stop/releases/latest"
+    // Points to this fork: the original project's APK is signed with a different key (so it cannot be
+    // installed as an update) and does not support YouTube Music.
+    private const val LATEST_RELEASE_API = "https://api.github.com/repos/KMailMom/Top2000-Non-Stop/releases/latest"
+    private const val FALLBACK_RELEASE_URL = "https://github.com/KMailMom/Top2000-Non-Stop/releases/latest"
 
     fun checkLatestRelease(currentVersion: String): UpdateInfo? = runCatching {
         val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {

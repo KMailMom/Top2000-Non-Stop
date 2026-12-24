@@ -27,7 +27,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val engine = Radio2Engine.getInstance(this)
-        handleSpotifyRedirectIfPresent(intent, engine)
+        // After a rotation the same intent is delivered again; it has already been handled by then.
+        if (savedInstanceState == null) handleIntent(intent, engine)
 
         setContent {
             Radio2SkipperTheme {
@@ -53,6 +54,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Radio2Engine.getInstance(this).setUiVisible(true)
+    }
+
+    override fun onStop() {
+        Radio2Engine.getInstance(this).setUiVisible(false)
+        super.onStop()
     }
 
     override fun onResume() {
@@ -81,7 +92,23 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleSpotifyRedirectIfPresent(intent, Radio2Engine.getInstance(this))
+        handleIntent(intent, Radio2Engine.getInstance(this))
+    }
+
+    private fun handleIntent(intent: Intent?, engine: Radio2Engine) {
+        when (intent?.action) {
+            Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+                engine.applyPlaylistLink(text) { result ->
+                    runOnUiThread { Toast.makeText(this, result.message, Toast.LENGTH_LONG).show() }
+                }
+            }
+            // Posted, because onResume (which means "returned from the music app") still has to run first
+            ACTION_WAKE_MUSIC -> window.decorView.post {
+                engine.beginMusicWakeFlow(this, startRadioOnReturn = false)
+            }
+            else -> handleSpotifyRedirectIfPresent(intent, engine)
+        }
     }
 
     private fun handleSpotifyRedirectIfPresent(intent: Intent?, engine: Radio2Engine) {
@@ -97,5 +124,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    companion object {
+        const val ACTION_WAKE_MUSIC = "nl.top2000.radio2skipper.WAKE_MUSIC"
     }
 }

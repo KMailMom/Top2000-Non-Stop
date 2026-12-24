@@ -10,6 +10,22 @@ enum class OutputMode {
     CHROMECAST,
 }
 
+/** Music source that plays during commercial breaks. */
+@Serializable
+enum class MusicService(val label: String) {
+    SPOTIFY("Spotify"),
+    YOUTUBE_MUSIC("YouTube Music");
+
+    /**
+     * Chromecast and WiFi (DLNA) speakers are driven through the Spotify Connect Web API. YouTube Music
+     * has no public equivalent, so only outputs controlled via Sonos or this phone are supported.
+     */
+    fun supports(output: OutputMode): Boolean = when (this) {
+        SPOTIFY -> true
+        YOUTUBE_MUSIC -> output == OutputMode.PHONE_BLUETOOTH || output == OutputMode.SONOS
+    }
+}
+
 enum class PlaybackMode {
     RADIO,
     COMMERCIAL,
@@ -34,6 +50,7 @@ enum class StreamStatus {
 data class AppSettings(
     val setupCompleted: Boolean = false,
     val outputMode: OutputMode = OutputMode.SONOS,
+    val musicService: MusicService = MusicService.SPOTIFY,
     val streamUrl: String = "https://icecast.omroep.nl/radio2-bb-mp3",
     val introThreshold: Float = 0.45f,
     val outroThreshold: Float = 0.44f,
@@ -51,6 +68,12 @@ data class AppSettings(
     val phoneRadioVolume: Float = 0.9f,
     val phoneSpotifyPlaylistUrl: String = DEFAULT_PLAYLIST_URL,
     val phoneSpotifyPlaylistName: String = DEFAULT_PLAYLIST_NAME,
+    // YouTube Music settings. ytmPackage is blank for automatic detection (official or patched app).
+    val ytmPlaylistId: String = DEFAULT_YTM_PLAYLIST_ID,
+    val ytmPlaylistName: String = DEFAULT_YTM_PLAYLIST_NAME,
+    val ytmFirstVideoId: String = DEFAULT_YTM_FIRST_VIDEO_ID,
+    val ytmPackage: String = "",
+    val sonosYtmFavoriteTitle: String = "",
     // DLNA + Spotify Connect settings
     val dlnaDeviceName: String = "",
     val dlnaDeviceIp: String = "",
@@ -68,13 +91,48 @@ data class AppSettings(
     val chromecastPort: Int = 8009,
     val chromecastModel: String = "",
 ) {
+    /** Sonos favorite for the active music service (each service remembers its own choice). */
+    val activeSonosFavorite: String
+        get() = if (musicService == MusicService.YOUTUBE_MUSIC) sonosYtmFavoriteTitle else sonosFavoriteTitle
+
+    fun withSonosFavorite(title: String): AppSettings =
+        if (musicService == MusicService.YOUTUBE_MUSIC) copy(sonosYtmFavoriteTitle = title) else copy(sonosFavoriteTitle = title)
+
+    /** Playlist name shown for the current service + output combination. */
+    val activePlaylistName: String
+        get() = when {
+            outputMode == OutputMode.SONOS -> activeSonosFavorite
+            musicService == MusicService.YOUTUBE_MUSIC -> ytmPlaylistName
+            outputMode == OutputMode.PHONE_BLUETOOTH -> phoneSpotifyPlaylistName
+            else -> spotifyConnectPlaylistName
+        }
+
     companion object {
         const val DEFAULT_PLAYLIST_ID = "3nHt0eHClQi5TXfNTMonAu"
         const val DEFAULT_PLAYLIST_URI = "spotify:playlist:$DEFAULT_PLAYLIST_ID"
         const val DEFAULT_PLAYLIST_URL = "https://open.spotify.com/playlist/$DEFAULT_PLAYLIST_ID"
         const val DEFAULT_PLAYLIST_NAME = "Verdwenen uit de Top 2000 (2026)"
+
+        // Public playlist containing the complete 2026 edition (2,000 tracks)
+        const val DEFAULT_YTM_PLAYLIST_ID = "PLozZ4t6mZt1ruVsmayu_Cky05XX_3vqU2"
+        const val DEFAULT_YTM_PLAYLIST_NAME = "Top 2000 van NPO Radio 2 - editie 2026"
+        const val DEFAULT_YTM_FIRST_VIDEO_ID = "fJ9rUzIMcZQ"
     }
 }
+
+/** An installed YouTube Music variant (official, Morphe, ReVanced, ...). */
+data class MusicAppInfo(
+    val packageName: String,
+    val label: String,
+)
+
+enum class PlaylistLinkStatus { IDLE, CHECKING, OK, UNVERIFIED, INVALID }
+
+/** Result of the last pasted or shared playlist link, shown directly below the input field. */
+data class PlaylistLinkFeedback(
+    val status: PlaylistLinkStatus = PlaylistLinkStatus.IDLE,
+    val message: String = "",
+)
 
 data class DlnaDeviceInfo(
     val name: String,
@@ -197,9 +255,13 @@ data class RadioUiState(
     val spotifyConnectVolume: Int = 50,
     val radioNowPlaying: NowPlayingInfo = NowPlayingInfo(),
     val musicNowPlaying: NowPlayingInfo = NowPlayingInfo(),
-    val spotifySleepingWarning: Boolean = false,
-    val phoneSpotifyPrimed: Boolean = false,
-    val phoneSpotifyWakeSkipped: Boolean = false,
+    /** True when Android allows us to read/control other apps' media sessions (notification access). */
+    val mediaAccessGranted: Boolean = false,
+    val ytmApps: List<MusicAppInfo> = emptyList(),
+    val playlistLink: PlaylistLinkFeedback = PlaylistLinkFeedback(),
+    val musicAppSleepingWarning: Boolean = false,
+    val musicAppPrimed: Boolean = false,
+    val musicAppWakeSkipped: Boolean = false,
     val showCommercialStartSuggestion: Boolean = false,
     val availableUpdate: UpdateInfo? = null,
     val lastSwitchError: String = "",

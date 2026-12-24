@@ -16,6 +16,18 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import android.content.res.Configuration
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import nl.top2000.radio2skipper.ui.theme.brand
+import nl.top2000.radio2skipper.model.MusicService
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,13 +35,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -156,7 +168,9 @@ fun DashboardScreen(
     engine: Radio2Engine,
     onOpenSetup: () -> Unit,
 ) {
-    var currentView by remember { mutableStateOf(DashboardView.PLAYER) }
+    var currentView by rememberSaveable { mutableStateOf(DashboardView.PLAYER) }
+
+    var optionsStartPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
 
     BackHandler(enabled = currentView != DashboardView.PLAYER) {
         currentView = DashboardView.PLAYER
@@ -167,6 +181,7 @@ fun DashboardScreen(
             OptionsScreen(
                 uiState = uiState,
                 engine = engine,
+                startPage = optionsStartPage,
                 onBack = { currentView = DashboardView.PLAYER },
                 onOpenSetup = {
                     currentView = DashboardView.PLAYER
@@ -184,7 +199,14 @@ fun DashboardScreen(
             PlayerHomeScreen(
                 uiState = uiState,
                 engine = engine,
-                onOpenOptions = { currentView = DashboardView.OPTIONS },
+                onOpenOptions = {
+                    optionsStartPage = null
+                    currentView = DashboardView.OPTIONS
+                },
+                onOpenPlaylist = {
+                    optionsStartPage = SettingsSubPage.PLAYLIST
+                    currentView = DashboardView.OPTIONS
+                },
                 onOpenTop2000List = { currentView = DashboardView.TOP2000_LIST },
             )
         }
@@ -193,14 +215,19 @@ fun DashboardScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlayerHomeScreen(
+internal fun PlayerHomeScreen(
     uiState: RadioUiState,
     engine: Radio2Engine,
     onOpenOptions: () -> Unit,
+    onOpenPlaylist: () -> Unit,
     onOpenTop2000List: () -> Unit,
 ) {
     val context = LocalContext.current
     val isRadioMode = uiState.playbackMode == PlaybackMode.RADIO
+    val service = uiState.settings.musicService
+    val brand = service.brand
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var showMusicSheet by remember { mutableStateOf(false) }
     var showSpeakerSheet by remember { mutableStateOf(false) }
     var showPreListenWakeDialog by remember { mutableStateOf(false) }
 
@@ -210,18 +237,11 @@ private fun PlayerHomeScreen(
         if (uiState.musicNowPlaying.title.isNotBlank()) {
             uiState.musicNowPlaying
         } else {
-            val fallbackTitle = when (uiState.settings.outputMode) {
-                OutputMode.SONOS -> uiState.settings.sonosFavoriteTitle
-                OutputMode.DLNA_SPOTIFY_CONNECT, OutputMode.CHROMECAST -> uiState.settings.spotifyConnectPlaylistName
-                OutputMode.PHONE_BLUETOOTH -> uiState.settings.phoneSpotifyPlaylistName
-            }.ifBlank { "Jouw Spotify-muziek" }
-            val fallbackArtist = when (uiState.settings.outputMode) {
-                OutputMode.SONOS -> "Nummer ophalen van Sonos..."
-                OutputMode.DLNA_SPOTIFY_CONNECT, OutputMode.CHROMECAST -> "Nummer ophalen van Spotify..."
-                OutputMode.PHONE_BLUETOOTH -> "Speelt via Spotify-app"
-            }
+            val onPhone = uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH
+            val fallbackTitle = uiState.settings.activePlaylistName.ifBlank { "Jouw muziek" }
+            val fallbackArtist = if (onPhone) "Speelt via ${service.label}" else "Nummer ophalen..."
             NowPlayingInfo(
-                source = if (uiState.settings.outputMode == OutputMode.SONOS) "Spotify op Sonos" else "Spotify",
+                source = service.label,
                 title = fallbackTitle,
                 artist = fallbackArtist,
             )
@@ -235,8 +255,8 @@ private fun PlayerHomeScreen(
     var artworkImage by remember(activeNowPlaying.artworkUrl, activeNowPlaying.artworkBitmap) {
         mutableStateOf(activeNowPlaying.artworkBitmap?.asImageBitmap())
     }
-    val defaultGlow = if (isRadioMode) Color(0xFFB8111C) else Color(0xFF14833B)
-    var extractedColor by remember(isRadioMode) { mutableStateOf(defaultGlow) }
+    val defaultGlow = if (isRadioMode) Color(0xFFB8111C) else brand.glow
+    var extractedColor by remember(isRadioMode, service) { mutableStateOf(defaultGlow) }
 
     LaunchedEffect(activeNowPlaying.artworkUrl, activeNowPlaying.artworkBitmap, isRadioMode) {
         val direct = activeNowPlaying.artworkBitmap
@@ -263,14 +283,14 @@ private fun PlayerHomeScreen(
         }
     }
 
-    val sourceAccent = if (isRadioMode) RadioRed else SpotifyGreen
+    val sourceAccent = if (isRadioMode) RadioRed else brand.glow
     val animatedGlow by animateColorAsState(
         targetValue = lerp(extractedColor, sourceAccent, 0.25f),
         animationSpec = tween(durationMillis = 700),
         label = "ambientGlow",
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(BgDark)
@@ -285,14 +305,14 @@ private fun PlayerHomeScreen(
                 )
             )
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 28.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+        // The cover takes whatever height remains, so all controls fit on screen without scrolling
+        val coverSize = if (isLandscape) {
+            (maxHeight - 290.dp).coerceIn(110.dp, 220.dp)
+        } else {
+            (maxHeight - 640.dp).coerceIn(140.dp, 300.dp)
+        }
+
+        val nowPlayingPane: @Composable ColumnScope.() -> Unit = {
             // 1. OPTIE 1 — CLICKABLE RADIO 2 / SPOTIFY SOURCE SWITCHER + CLEAR SUBTITLE
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -300,36 +320,40 @@ private fun PlayerHomeScreen(
             ) {
                 SourceSegmentedSwitcher(
                     isRadioMode = isRadioMode,
+                    service = service,
                     isPlaying = uiState.isRunning && uiState.streamStatus != StreamStatus.STOPPED,
                     onSelectRadio = { if (!isRadioMode) engine.toggleManualMode() },
-                    onSelectSpotify = { if (isRadioMode) engine.toggleManualMode() },
+                    onSelectMusic = {
+                        // Nothing to switch while stopped: Play always starts the radio, so offer the playlist instead
+                        if (!uiState.isRunning) showMusicSheet = true
+                        else if (isRadioMode) engine.toggleManualMode()
+                    },
                 )
                 Spacer(Modifier.height(8.dp))
                 val subtitleText = when {
-                    !uiState.isRunning -> "Gepauzeerd — druk op Play om te starten"
+                    !uiState.isRunning -> "Druk op Play om te starten"
                     isRadioMode -> when (uiState.streamStatus) {
                         StreamStatus.CONNECTING -> "Verbinden met NPO Radio 2..."
                         StreamStatus.RECONNECTING -> "Herverbinden met NPO Radio 2..."
-                        StreamStatus.ERROR -> "Verbinding onderbroken — herverbindt..."
-                        else -> "Schakelt bij reclame automatisch naar Spotify"
+                        StreamStatus.ERROR -> "Verbinding onderbroken, opnieuw verbinden..."
+                        else -> "Schakelt bij reclame naar ${service.label}"
                     }
-                    else -> "Schakelt terug naar Radio 2 na de reclame"
+                    else -> breakStatusText(uiState)
                 }
                 val subtitleColor = when {
-                    !uiState.isRunning -> Color.White.copy(alpha = 0.55f)
-                    !isRadioMode -> Color(0xFF8EF0B0)
-                    uiState.streamStatus == StreamStatus.ERROR -> WarnAmber
-                    else -> Color.White.copy(alpha = 0.68f)
+                    !uiState.isRunning -> Color.White.copy(alpha = 0.78f)
+                    !isRadioMode -> brand.highlight
+                    uiState.streamStatus == StreamStatus.ERROR || uiState.streamStatus == StreamStatus.RECONNECTING -> WarnAmber
+                    else -> Color.White.copy(alpha = 0.78f)
                 }
                 Text(
                     text = subtitleText,
                     color = subtitleColor,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.height(18.dp),
                 )
             }
 
@@ -338,16 +362,14 @@ private fun PlayerHomeScreen(
             // 2. AIRY, CENTERED HD ALBUM ARTWORK (SHARP PROPORTIONS + GENEROUS BREATHING ROOM)
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.76f)
-                    .heightIn(max = 244.dp)
-                    .aspectRatio(1f)
+                    .size(coverSize)
                     .shadow(22.dp, RoundedCornerShape(22.dp), ambientColor = Color.Black, spotColor = Color.Black)
                     .clip(RoundedCornerShape(22.dp))
                     .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
                     .background(
                         Brush.linearGradient(
                             if (isRadioMode) listOf(RadioRed, Color(0xFF0E474C))
-                            else listOf(SpotifyGreen, Color(0xFF0B3D1D))
+                            else listOf(brand.glow, BgDark)
                         )
                     ),
                 contentAlignment = Alignment.Center,
@@ -360,13 +382,15 @@ private fun PlayerHomeScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else if (!isRadioMode) {
+                } else if (!isRadioMode && service == MusicService.SPOTIFY) {
                     Image(
                         painter = painterResource(R.drawable.default_playlist_cover),
                         contentDescription = "Verdwenen uit de Top 2000",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
+                } else if (!isRadioMode) {
+                    MusicServiceIcon(service, Modifier.fillMaxSize(0.42f))
                 } else {
                     Image(
                         painter = painterResource(R.drawable.app_logo),
@@ -416,7 +440,8 @@ private fun PlayerHomeScreen(
             val peak = activeNowPlaying.top2000Peak
             val showPhoneTip = !isRadioMode &&
                 uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH &&
-                uiState.musicNowPlaying.title.isBlank()
+                uiState.musicNowPlaying.title.isBlank() &&
+                !uiState.mediaAccessGranted
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -475,14 +500,15 @@ private fun PlayerHomeScreen(
                             .clip(RoundedCornerShape(13.dp))
                             .background(Color.White.copy(alpha = 0.07f))
                             .border(1.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(13.dp))
+                            .clickable { showMusicSheet = true }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Optioneel: zet in Spotify → Instellingen → Afspelen 'Apparaatuitzendstatus' aan voor titel & notering.",
+                            text = "Titel, hoes en notering zien? Tik hier en zet directe bediening aan.",
                             color = Color.White.copy(alpha = 0.84f),
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
@@ -491,8 +517,9 @@ private fun PlayerHomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+        }
 
+        val controlsPane: @Composable ColumnScope.() -> Unit = {
             // 5. LOCKED TRANSPORT ROW (PREV & NEXT ALWAYS ALLOCATED, SMOOTHLY FADE IN ON SPOTIFY)
             val skipAlpha by animateFloatAsState(
                 targetValue = if (!isRadioMode) 1f else 0f,
@@ -513,7 +540,7 @@ private fun PlayerHomeScreen(
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.10f))
                         .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
-                        .clickable(enabled = !isRadioMode) { engine.previousSpotifyTrack() },
+                        .clickable(enabled = !isRadioMode) { engine.previousMusicTrack() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -537,8 +564,8 @@ private fun PlayerHomeScreen(
                                 Radio2ForegroundService.stop(context)
                             } else if (
                                 uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH &&
-                                !uiState.phoneSpotifyPrimed &&
-                                !uiState.phoneSpotifyWakeSkipped
+                                !uiState.musicAppPrimed &&
+                                !uiState.musicAppWakeSkipped
                             ) {
                                 showPreListenWakeDialog = true
                             } else {
@@ -549,7 +576,7 @@ private fun PlayerHomeScreen(
                 ) {
                     Icon(
                         imageVector = if (uiState.isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (uiState.isRunning) "Pauze" else "Play",
+                        contentDescription = if (uiState.isRunning) "Stop" else "Start Radio 2",
                         tint = Color(0xFF0C1319),
                         modifier = Modifier.size(36.dp),
                     )
@@ -562,15 +589,15 @@ private fun PlayerHomeScreen(
                     modifier = Modifier.size(48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    // Spotify Next Track button
-                    Box(
+                    // Only compose the button that is in use: an invisible button on top still swallows taps
+                    if (!isRadioMode) Box(
                         modifier = Modifier
                             .size(48.dp)
                             .alpha(skipAlpha)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.10f))
                             .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
-                            .clickable(enabled = !isRadioMode) { engine.nextSpotifyTrack() },
+                            .clickable(enabled = !isRadioMode) { engine.nextMusicTrack() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -584,7 +611,7 @@ private fun PlayerHomeScreen(
                     // Radio 2: Top 2000 (2026) List button
                     val top2000BtnAlpha = 1f - skipAlpha
                     val noPad = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                    Column(
+                    if (isRadioMode) Column(
                         modifier = Modifier
                             .size(48.dp)
                             .alpha(top2000BtnAlpha)
@@ -724,15 +751,9 @@ private fun PlayerHomeScreen(
                             fontWeight = FontWeight.ExtraBold,
                         )
                     }
-                    Text(
-                        text = "✕",
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clickable { engine.dismissUpdateBanner() }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
+                    IconButton(onClick = { engine.dismissUpdateBanner() }) {
+                        Icon(Icons.Rounded.Close, "Sluiten", tint = Color.White.copy(alpha = 0.75f), modifier = Modifier.size(18.dp))
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
             }
@@ -743,51 +764,45 @@ private fun PlayerHomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF132620))
-                        .border(1.dp, SpotifyGreen.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .background(brand.accent.copy(alpha = 0.12f))
+                        .border(1.dp, brand.accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Hoor je nu reclame op Radio 2?",
+                            text = "Hoor je nu reclame?",
                             color = Color.White,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Schakel alvast naar Spotify — keert na de outro vanzelf terug",
-                            color = Color(0xFF9DF5BC),
-                            fontSize = 10.5.sp,
-                            lineHeight = 14.sp,
+                            text = "Schakel nu over. Na de reclame gaat hij vanzelf terug.",
+                            color = brand.highlight,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
                         )
                     }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(SpotifyGreen)
-                            .clickable { engine.acceptCommercialSuggestion() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .background(brand.accent)
+                            .clickable(role = Role.Button) { engine.acceptCommercialSuggestion() }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
                         Text(
-                            text = "Spotify",
-                            color = Color(0xFF071A0E),
-                            fontSize = 11.5.sp,
+                            text = brand.shortLabel,
+                            color = brand.onAccent,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.ExtraBold,
                         )
                     }
-                    Text(
-                        text = "✕",
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clickable { engine.dismissCommercialSuggestion() }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
+                    IconButton(onClick = { engine.dismissCommercialSuggestion() }) {
+                        Icon(Icons.Rounded.Close, "Sluiten", tint = Color.White.copy(alpha = 0.75f), modifier = Modifier.size(18.dp))
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
             }
@@ -822,53 +837,13 @@ private fun PlayerHomeScreen(
                 Spacer(Modifier.height(10.dp))
             }
 
-            // Proactive 1-tap Spotify wake pill on Phone/Bluetooth before Spotify is primed
-            if (uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH && !uiState.phoneSpotifyPrimed) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(SpotifyGreen.copy(alpha = 0.16f))
-                        .border(1.dp, SpotifyGreen.copy(alpha = 0.48f), RoundedCornerShape(14.dp))
-                        .clickable {
-                            engine.beginSpotifyWakeFlow(context, startRadioOnReturn = !uiState.isRunning)
-                        }
-                        .padding(horizontal = 13.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        tint = SpotifyGreen,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Zet Spotify klaar voor reclame (1 tik)",
-                            color = Color.White,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "Opent op shuffle • tik daarna op Terug (wij pauzeren vanzelf)",
-                            color = Color(0xFF9DF5BC),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = SpotifyGreen,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-            }
+            // What plays during commercials: source, playlist and readiness in one place
+            MusicSourceCard(
+                uiState = uiState,
+                onOpen = { showMusicSheet = true },
+                onPrepare = { engine.beginMusicWakeFlow(context, startRadioOnReturn = !uiState.isRunning) },
+            )
+            Spacer(Modifier.height(10.dp))
 
             // 7. SPOTIFY CONNECT-STYLE OUTPUT BAR (OPENS QUICK SPEAKER PICKER) + OPTIES BUTTON
             val activeOutputName = when (uiState.settings.outputMode) {
@@ -931,8 +906,8 @@ private fun PlayerHomeScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (uiState.isRunning) "SPEELT AF OP" else "GELUIDSOUTPUT",
-                            color = Color(0xFFFF8B92),
-                            fontSize = 9.5.sp,
+                            color = Color(0xFFFFA3A9),
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 0.7.sp,
                             maxLines = 1,
@@ -990,8 +965,8 @@ private fun PlayerHomeScreen(
                     text = if (uiState.radioNowPlaying.title.isNotBlank()) {
                         "Nu op Radio 2: ${uiState.radioNowPlaying.artist} – ${uiState.radioNowPlaying.title}"
                     } else " ",
-                    color = Color.White.copy(alpha = 0.50f),
-                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -1003,6 +978,48 @@ private fun PlayerHomeScreen(
 
             Spacer(Modifier.height(4.dp))
         }
+
+        if (isLandscape) {
+            Row(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
+                for (pane in listOf(nowPlayingPane, controlsPane)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        content = pane,
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                nowPlayingPane()
+                Spacer(Modifier.height(16.dp))
+                controlsPane()
+            }
+        }
+    }
+
+    if (showMusicSheet) {
+        MusicSourceSheet(
+            uiState = uiState,
+            engine = engine,
+            onDismiss = { showMusicSheet = false },
+            onOpenPlaylistSettings = {
+                showMusicSheet = false
+                onOpenPlaylist()
+            },
+        )
     }
 
     if (showSpeakerSheet) {
@@ -1026,17 +1043,17 @@ private fun PlayerHomeScreen(
             shape = RoundedCornerShape(22.dp),
             title = {
                 Text(
-                    text = "Spotify eerst in 1 tik wakker maken?",
+                    text = "Zet eerst ${service.label} klaar",
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 18.sp,
                 )
             },
             text = {
                 Text(
-                    text = "Dan weet je zeker dat Spotify bij het eerste reclameblok automatisch overneemt:\n\n" +
-                        "1. Tik op de groene knop — jouw lijst start vanzelf\n" +
-                        "2. Controleer 1× dat 🔀 Shuffle aan staat\n" +
-                        "3. Tik op Terug — wij pauzeren Spotify vanzelf en starten direct Radio 2!",
+                    text = "Dan neemt je lijst het bij het eerste reclameblok zeker over:\n\n" +
+                        "1. Tik op 'Zet klaar'. Je lijst start in ${service.label}\n" +
+                        "2. Zet daar 🔀 Shuffle aan\n" +
+                        "3. Ga terug naar deze app. Wij pauzeren de muziek en starten Radio 2",
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
                 )
@@ -1045,50 +1062,54 @@ private fun PlayerHomeScreen(
                 Button(
                     onClick = {
                         showPreListenWakeDialog = false
-                        engine.beginSpotifyWakeFlow(context, startRadioOnReturn = true)
+                        engine.beginMusicWakeFlow(context, startRadioOnReturn = true)
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = SpotifyGreen,
-                        contentColor = Color(0xFF041D0C),
+                        containerColor = brand.accent,
+                        contentColor = brand.onAccent,
                     ),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text("Zet Spotify klaar (1 tik)", fontWeight = FontWeight.ExtraBold)
+                    Text("Zet klaar", fontWeight = FontWeight.ExtraBold)
                 }
             },
             dismissButton = {
                 OutlinedButton(
                     onClick = {
                         showPreListenWakeDialog = false
-                        engine.skipPhoneSpotifyWakePrompt()
+                        engine.skipMusicAppWakePrompt()
                         Radio2ForegroundService.start(context)
                     },
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text("Start toch Radio 2", color = Color.White)
+                    Text("Direct naar Radio 2", color = Color.White)
                 }
             },
         )
     }
 
-    if (uiState.spotifySleepingWarning) {
+    if (uiState.musicAppSleepingWarning) {
         AlertDialog(
-            onDismissRequest = { engine.dismissSpotifySleepingWarning() },
+            onDismissRequest = { engine.dismissMusicAppSleepingWarning() },
             containerColor = Color(0xFF141D27),
             titleContentColor = Color.White,
             textContentColor = Color.White.copy(alpha = 0.86f),
             shape = RoundedCornerShape(22.dp),
             title = {
                 Text(
-                    text = "Spotify slaapt op de achtergrond",
+                    text = "${service.label} speelt niet",
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 18.sp,
                 )
             },
             text = {
                 Text(
-                    text = "Android heeft Spotify op de achtergrond afgesloten. Tik op de groene knop om je lijst direct te starten — daarna schakelt Top 2000 Non-Stop weer automatisch terug naar Radio 2.",
+                    text = if (uiState.mediaAccessGranted) {
+                        "Start je lijst opnieuw. Na de reclame gaat de app vanzelf terug naar Radio 2."
+                    } else {
+                        "Start je lijst opnieuw. Na de reclame gaat de app vanzelf terug naar Radio 2.\n\nGebeurt dit vaker? Zet dan 'Directe bediening' aan bij Muziek tijdens reclame."
+                    },
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
                 )
@@ -1096,20 +1117,20 @@ private fun PlayerHomeScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        engine.beginSpotifyWakeFlow(context, startRadioOnReturn = false)
+                        engine.beginMusicWakeFlow(context, startRadioOnReturn = false)
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = SpotifyGreen,
-                        contentColor = Color(0xFF041D0C),
+                        containerColor = brand.accent,
+                        contentColor = brand.onAccent,
                     ),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text("Start Spotify nu (1 tik)", fontWeight = FontWeight.ExtraBold)
+                    Text("Start ${service.brand.shortLabel}", fontWeight = FontWeight.ExtraBold)
                 }
             },
             dismissButton = {
                 OutlinedButton(
-                    onClick = { engine.dismissSpotifySleepingWarning() },
+                    onClick = { engine.dismissMusicAppSleepingWarning() },
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                     shape = RoundedCornerShape(12.dp),
                 ) {
@@ -1220,8 +1241,21 @@ private fun SpeakerPickerBottomSheet(
                 )
             }
 
+            val castSupported = cfg.musicService.supports(OutputMode.CHROMECAST)
+            if (!castSupported) {
+                Text(
+                    "Chromecast en WiFi-speakers werken alleen met Spotify. Google biedt voor YouTube Music geen bediening aan andere apps. " +
+                        "Tip: cast via Google Home het geluid van je hele telefoon en kies hier 'Telefoon / Bluetooth'.",
+                    color = TextMuted,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+
             // 2. WiFi / DLNA speakers
-            if (uiState.dlnaDevices.isNotEmpty()) {
+            if (!castSupported) {
+                // explained above
+            } else if (uiState.dlnaDevices.isNotEmpty()) {
                 uiState.dlnaDevices.forEach { dev ->
                     val isActive = cfg.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT && cfg.dlnaDeviceIp == dev.ip
                     SpeakerPickerRow(
@@ -1248,7 +1282,9 @@ private fun SpeakerPickerBottomSheet(
             }
 
             // 3. Chromecast devices
-            if (uiState.chromecastDevices.isNotEmpty()) {
+            if (!castSupported) {
+                // explained above
+            } else if (uiState.chromecastDevices.isNotEmpty()) {
                 uiState.chromecastDevices.forEach { dev ->
                     val isActive = cfg.outputMode == OutputMode.CHROMECAST && cfg.chromecastIp == dev.ip && cfg.chromecastPort == dev.port
                     SpeakerPickerRow(
@@ -1415,21 +1451,22 @@ private fun ConnectSpeakerIcon(tint: Color, modifier: Modifier = Modifier) {
 @Composable
 private fun SourceSegmentedSwitcher(
     isRadioMode: Boolean,
+    service: MusicService,
     isPlaying: Boolean,
     onSelectRadio: () -> Unit,
-    onSelectSpotify: () -> Unit,
+    onSelectMusic: () -> Unit,
 ) {
+    val brand = service.brand
     val radioBg by animateColorAsState(
         targetValue = if (isRadioMode) RadioRed else Color.Transparent,
         animationSpec = tween(durationMillis = 280),
         label = "radioSegmentBg",
     )
-    val spotifyBg by animateColorAsState(
-        targetValue = if (!isRadioMode) SpotifyGreen else Color.Transparent,
+    val musicBg by animateColorAsState(
+        targetValue = if (!isRadioMode) brand.accent else Color.Transparent,
         animationSpec = tween(durationMillis = 280),
-        label = "spotifySegmentBg",
+        label = "musicSegmentBg",
     )
-    val spotifyDarkText = Color(0xFF041D0C)
 
     Row(
         modifier = Modifier
@@ -1451,12 +1488,12 @@ private fun SourceSegmentedSwitcher(
                 )
                 .clip(RoundedCornerShape(99.dp))
                 .background(radioBg)
-                .clickable(onClick = onSelectRadio)
-                .padding(vertical = 9.dp, horizontal = 10.dp),
+                .selectable(isRadioMode, role = Role.Tab, onClick = onSelectRadio)
+                .padding(vertical = 13.dp, horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            val contentTint = if (isRadioMode) Color.White else Color.White.copy(alpha = 0.46f)
+            val contentTint = if (isRadioMode) Color.White else Color.White.copy(alpha = 0.70f)
             RadioWavesIcon(tint = contentTint, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(7.dp))
             Text(
@@ -1474,27 +1511,31 @@ private fun SourceSegmentedSwitcher(
             )
         }
 
-        // Right: Spotify
+        // Right: music during commercials
         Row(
             modifier = Modifier
                 .weight(1f)
                 .then(
-                    if (!isRadioMode) Modifier.shadow(10.dp, RoundedCornerShape(99.dp), ambientColor = SpotifyGreen, spotColor = SpotifyGreen)
+                    if (!isRadioMode) Modifier.shadow(10.dp, RoundedCornerShape(99.dp), ambientColor = brand.accent, spotColor = brand.accent)
                     else Modifier
                 )
                 .clip(RoundedCornerShape(99.dp))
-                .background(spotifyBg)
-                .clickable(onClick = onSelectSpotify)
-                .padding(vertical = 9.dp, horizontal = 10.dp),
+                .background(musicBg)
+                .selectable(!isRadioMode, role = Role.Tab, onClick = onSelectMusic)
+                .padding(vertical = 13.dp, horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            val contentTint = if (!isRadioMode) spotifyDarkText else Color.White.copy(alpha = 0.46f)
-            val waveCutout = if (!isRadioMode) SpotifyGreen else Color(0xFF0E141B)
-            SpotifyWavesIcon(tint = contentTint, waveColor = waveCutout, modifier = Modifier.size(16.dp))
+            val contentTint = if (!isRadioMode) brand.onAccent else Color.White.copy(alpha = 0.70f)
+            if (service == MusicService.SPOTIFY) {
+                val waveCutout = if (!isRadioMode) brand.accent else Color(0xFF0E141B)
+                SpotifyWavesIcon(tint = contentTint, waveColor = waveCutout, modifier = Modifier.size(16.dp))
+            } else {
+                MusicServiceIcon(service, Modifier.size(18.dp).alpha(if (isRadioMode) 0.75f else 1f))
+            }
             Spacer(Modifier.width(7.dp))
             Text(
-                text = "Spotify",
+                text = brand.shortLabel,
                 color = contentTint,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 13.sp,
@@ -1502,9 +1543,81 @@ private fun SourceSegmentedSwitcher(
             )
             Spacer(Modifier.width(7.dp))
             MiniEqualizer(
-                color = spotifyDarkText,
+                color = brand.onAccent,
                 active = !isRadioMode && isPlaying,
                 modifier = Modifier.alpha(if (!isRadioMode) 1f else 0f),
+            )
+        }
+    }
+}
+
+/** Explains during a break what the app is waiting for, and when it returns at the latest. */
+internal fun breakStatusText(uiState: RadioUiState): String {
+    if (uiState.playbackMode == PlaybackMode.MANUAL_MUSIC) return "Na het volgende reclameblok terug naar Radio 2"
+    val phase = when (uiState.newsStage) {
+        NewsStage.NEWS_TRAFFIC -> "Nieuws en verkeer overslaan"
+        NewsStage.SECOND_BLOCK -> "Reclameblok 2 overslaan"
+        NewsStage.NONE -> "Reclame overslaan"
+    }
+    val left = uiState.safetyRemainingSeconds ?: return phase
+    return "$phase • nog max. ${left / 60}:${(left % 60).toString().padStart(2, '0')}"
+}
+
+@Composable
+private fun MusicSourceCard(uiState: RadioUiState, onOpen: () -> Unit, onPrepare: () -> Unit) {
+    val cfg = uiState.settings
+    val brand = cfg.musicService.brand
+    val onPhone = cfg.outputMode == OutputMode.PHONE_BLUETOOTH
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(18.dp))
+            .clickable(role = Role.Button, onClickLabel = "Muziek kiezen", onClick = onOpen)
+            .padding(start = 14.dp, end = 8.dp)
+            .heightIn(min = 58.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        MusicServiceIcon(cfg.musicService, Modifier.size(24.dp))
+        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+            Text(
+                text = "TIJDENS RECLAME",
+                color = brand.highlight,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.7.sp,
+                maxLines = 1,
+            )
+            Text(
+                text = cfg.activePlaylistName.ifBlank { "Kies een afspeellijst" },
+                color = Color.White,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        when {
+            onPhone && !uiState.musicAppPrimed -> Button(
+                onClick = onPrepare,
+                colors = ButtonDefaults.buttonColors(containerColor = brand.accent, contentColor = brand.onAccent),
+                shape = RoundedCornerShape(12.dp),
+            ) { Text("Zet klaar", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold) }
+            onPhone -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(end = 6.dp),
+            ) {
+                Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xFF9DF5BC), modifier = Modifier.size(18.dp))
+                Text("Klaar", color = Color(0xFF9DF5BC), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+            else -> Icon(
+                Icons.Rounded.ChevronRight,
+                null,
+                tint = Color.White.copy(alpha = 0.72f),
+                modifier = Modifier.padding(end = 6.dp).size(20.dp),
             )
         }
     }
@@ -1537,7 +1650,7 @@ private fun RadioWavesIcon(tint: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SpotifyWavesIcon(tint: Color, waveColor: Color, modifier: Modifier = Modifier) {
+internal fun SpotifyWavesIcon(tint: Color, waveColor: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -1569,6 +1682,12 @@ private fun SpotifyWavesIcon(tint: Color, waveColor: Color, modifier: Modifier =
 
 @Composable
 private fun MiniEqualizer(color: Color, active: Boolean, modifier: Modifier = Modifier) {
+    // No infinite animation while nothing plays: that would redraw the screen 60x per second for nothing
+    if (active) AnimatedEqualizer(color, modifier) else EqualizerBars(color, listOf(0.38f, 0.62f, 0.42f), modifier)
+}
+
+@Composable
+private fun AnimatedEqualizer(color: Color, modifier: Modifier) {
     val transition = rememberInfiniteTransition(label = "eqTransition")
     val bar1 by transition.animateFloat(
         initialValue = 0.32f,
@@ -1588,8 +1707,11 @@ private fun MiniEqualizer(color: Color, active: Boolean, modifier: Modifier = Mo
         animationSpec = infiniteRepeatable(tween(400), RepeatMode.Reverse),
         label = "eq3",
     )
-    val heights = if (active) listOf(bar1, bar2, bar3) else listOf(0.38f, 0.62f, 0.42f)
+    EqualizerBars(color, listOf(bar1, bar2, bar3), modifier)
+}
 
+@Composable
+private fun EqualizerBars(color: Color, heights: List<Float>, modifier: Modifier) {
     Canvas(modifier = modifier.size(width = 13.dp, height = 13.dp)) {
         val barWidth = size.width * 0.22f
         val gap = (size.width - barWidth * 3f) / 2f
@@ -1623,9 +1745,9 @@ private fun Top2000MiniCol(
     ) {
         Text(
             text = label,
-            color = Color.White.copy(alpha = 0.54f),
-            fontSize = 9.5.sp,
-            lineHeight = 11.sp,
+            color = Color.White.copy(alpha = 0.72f),
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.7.sp,
             maxLines = 1,
@@ -1686,7 +1808,7 @@ private fun extractAmbientColor(bitmap: Bitmap, fallback: Color): Color {
     }.getOrDefault(fallback)
 }
 
-private enum class SettingsSubPage {
+internal enum class SettingsSubPage {
     PLAYLIST,
     SPEAKER,
     TIMING,
@@ -1696,20 +1818,17 @@ private enum class SettingsSubPage {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OptionsScreen(
+internal fun OptionsScreen(
     uiState: RadioUiState,
     engine: Radio2Engine,
+    startPage: SettingsSubPage? = null,
     onBack: () -> Unit,
     onOpenSetup: () -> Unit,
 ) {
     val context = LocalContext.current
-    var activeSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
+    val service = uiState.settings.musicService
+    var activeSubPage by rememberSaveable { mutableStateOf(startPage) }
     var pendingImportKind by remember { mutableStateOf("intro") }
-    var showCustomPlaylistLink by remember { mutableStateOf(false) }
-    var playlistUrlDraft by remember(uiState.settings.phoneSpotifyPlaylistUrl) {
-        mutableStateOf(uiState.settings.phoneSpotifyPlaylistUrl)
-    }
-
     BackHandler(enabled = activeSubPage != null) {
         activeSubPage = null
     }
@@ -1738,11 +1857,7 @@ private fun OptionsScreen(
         }
     }
 
-    val activePlaylistLabel = when (uiState.settings.outputMode) {
-        OutputMode.SONOS -> uiState.settings.sonosFavoriteTitle.ifBlank { "Kies Sonos Favoriet" }
-        OutputMode.DLNA_SPOTIFY_CONNECT, OutputMode.CHROMECAST -> uiState.settings.spotifyConnectPlaylistName.ifBlank { AppSettings.DEFAULT_PLAYLIST_NAME }
-        OutputMode.PHONE_BLUETOOTH -> uiState.settings.phoneSpotifyPlaylistName.ifBlank { AppSettings.DEFAULT_PLAYLIST_NAME }
-    }
+    val activePlaylistLabel = uiState.settings.activePlaylistName.ifBlank { "Kies een afspeellijst" }
     val activeSpeakerLabel = when (uiState.settings.outputMode) {
         OutputMode.SONOS -> {
             val room = uiState.settings.sonosSpeakerName
@@ -1783,7 +1898,7 @@ private fun OptionsScreen(
             // Header
             val pageTitle = when (activeSubPage) {
                 null -> "Instellingen"
-                SettingsSubPage.PLAYLIST -> "Spotify-afspeellijst"
+                SettingsSubPage.PLAYLIST -> "Muziek tijdens reclame"
                 SettingsSubPage.SPEAKER -> "Speaker & koppeling"
                 SettingsSubPage.TIMING -> "Terugschakelen & timing"
                 SettingsSubPage.DETECTOR -> "Herkenning & gevoeligheid"
@@ -1791,7 +1906,7 @@ private fun OptionsScreen(
             }
             val pageSubtitle = when (activeSubPage) {
                 null -> "Top 2000 Non-Stop"
-                SettingsSubPage.PLAYLIST -> "Jouw muziek tijdens reclameblokken"
+                SettingsSubPage.PLAYLIST -> "Spotify of YouTube Music, met je eigen lijst"
                 SettingsSubPage.SPEAKER -> "Geluidsoutput en speaker-instellingen"
                 SettingsSubPage.TIMING -> "Noodrem per blok, buffer en crossfade"
                 SettingsSubPage.DETECTOR -> "Live jingle-herkenning en drempelwaarden"
@@ -1804,7 +1919,7 @@ private fun OptionsScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.10f))
                         .clickable {
@@ -1830,8 +1945,8 @@ private fun OptionsScreen(
                     // GROUP 1: AFSPELEN
                     SettingsGroupSection("AFSPELEN") {
                         SettingsNavRow(
-                            title = "Spotify-afspeellijst",
-                            subtitle = activePlaylistLabel,
+                            title = "Muziek tijdens reclame",
+                            subtitle = "${service.label} • $activePlaylistLabel",
                             subtitleColor = TopGoldLight,
                             onClick = { activeSubPage = SettingsSubPage.PLAYLIST },
                         )
@@ -1847,13 +1962,13 @@ private fun OptionsScreen(
                     SettingsGroupSection("RECLAME-SKIP") {
                         SettingsSwitchRow(
                             title = "Nieuws & verkeer overslaan",
-                            subtitle = "Blijf rond het hele uur op Spotify tot na het 2e blok",
+                            subtitle = "Je muziek speelt rond het hele uur door tot na het 2e blok",
                             checked = uiState.settings.skipNewsAndTraffic,
                             onCheckedChange = { v -> engine.updateSettings { it.copy(skipNewsAndTraffic = v) } },
                         )
                         SettingsRowDivider()
                         SettingsSwitchRow(
-                            title = "Spotify-nummer hervatten",
+                            title = "Nummer hervatten",
                             subtitle = "Ga bij het volgende blok verder waar je was gebleven",
                             checked = uiState.settings.resumeTrackEachBreak,
                             onCheckedChange = { v -> engine.updateSettings { it.copy(resumeTrackEachBreak = v) } },
@@ -1892,7 +2007,8 @@ private fun OptionsScreen(
                 }
 
                 SettingsSubPage.PLAYLIST -> {
-                    SettingsGroupSection("ACTIEVE AFSPEELLIJST") {
+                    MusicServicePicker(uiState, engine::selectMusicService)
+                    SettingsGroupSection("AFSPEELLIJST") {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (uiState.settings.outputMode == OutputMode.SONOS) {
                                 Row(
@@ -1915,7 +2031,7 @@ private fun OptionsScreen(
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         uiState.sonosFavorites.forEach { fav ->
                                             FilterChip(
-                                                selected = uiState.settings.sonosFavoriteTitle == fav.title,
+                                                selected = uiState.settings.activeSonosFavorite == fav.title,
                                                 onClick = { engine.selectSonosFavorite(fav.title) },
                                                 label = { Text(if (fav.isSpotify) "🎵 ${fav.title}" else fav.title) },
                                                 colors = FilterChipDefaults.filterChipColors(
@@ -1929,7 +2045,7 @@ private fun OptionsScreen(
                                     Text("Tik op Vernieuwen om je Sonos Favorieten op te halen.", color = TextMuted, fontSize = 12.5.sp)
                                 }
                                 Text(
-                                    "Tip: wil je een andere Spotify-lijst op Sonos? Voeg hem in de Sonos-app toe aan 'Sonos Favorieten' en tik op Vernieuwen.",
+                                    "Staat je lijst er niet bij? Koppel ${service.label} in de Sonos-app, voeg de lijst toe aan Sonos Favorieten en tik op Vernieuwen.",
                                     color = TextMuted,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp,
@@ -1939,72 +2055,9 @@ private fun OptionsScreen(
                             } else if (uiState.settings.outputMode == OutputMode.CHROMECAST) {
                                 DlnaSpotifyConnectSetupSection(uiState = uiState, engine = engine, isChromecast = true)
                             } else {
-                                Text(
-                                    "Tik op de knop hieronder: jouw lijst start vanzelf in Spotify. Controleer 1× 🔀 Shuffle en tik op Terug — wij pauzeren Spotify automatisch!",
-                                    color = TextMuted,
-                                    fontSize = 13.sp,
-                                    lineHeight = 18.sp,
-                                )
-                                Button(
-                                    onClick = {
-                                        engine.beginSpotifyWakeFlow(context, startRadioOnReturn = false)
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color(0xFF041D0C)),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.size(6.dp))
-                                    val btnLabel = if (uiState.phoneSpotifyPrimed) {
-                                        "✓ Spotify staat klaar (opnieuw openen)"
-                                    } else if (playlistUrlDraft.contains(AppSettings.DEFAULT_PLAYLIST_ID)) {
-                                        "Zet 'Verdwenen uit de Top 2000' in 1 tik klaar"
-                                    } else {
-                                        "Zet gekozen lijst in 1 tik klaar"
-                                    }
-                                    Text(btnLabel, fontWeight = FontWeight.ExtraBold)
-                                }
-
-                                SpotifyBroadcastInstructionCard()
-
-                                Text(
-                                    text = if (showCustomPlaylistLink) "▲ Eigen Spotify-link verbergen" else "▼ Andere Spotify-afspeellijst plakken",
-                                    color = TopGoldLight,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.clickable { showCustomPlaylistLink = !showCustomPlaylistLink },
-                                )
-                                AnimatedVisibility(visible = showCustomPlaylistLink) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedTextField(
-                                            value = playlistUrlDraft,
-                                            onValueChange = {
-                                                playlistUrlDraft = it
-                                                engine.updateSettings { s -> s.copy(phoneSpotifyPlaylistUrl = it.trim()) }
-                                            },
-                                            label = { Text("Spotify afspeellijst-link") },
-                                            placeholder = { Text("https://open.spotify.com/playlist/...") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                        FilterChip(
-                                            selected = playlistUrlDraft.contains(AppSettings.DEFAULT_PLAYLIST_ID),
-                                            onClick = {
-                                                playlistUrlDraft = AppSettings.DEFAULT_PLAYLIST_URL
-                                                engine.updateSettings { s ->
-                                                    s.copy(
-                                                        phoneSpotifyPlaylistUrl = AppSettings.DEFAULT_PLAYLIST_URL,
-                                                        phoneSpotifyPlaylistName = AppSettings.DEFAULT_PLAYLIST_NAME,
-                                                    )
-                                                }
-                                            },
-                                            label = { Text("⭐ Herstel: ${AppSettings.DEFAULT_PLAYLIST_NAME}") },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = TopGold.copy(alpha = 0.22f),
-                                                selectedLabelColor = TopGoldLight,
-                                            ),
-                                        )
-                                    }
+                                PhonePlaylistSection(uiState, engine)
+                                if (service == MusicService.SPOTIFY && !uiState.mediaAccessGranted) {
+                                    SpotifyBroadcastInstructionCard()
                                 }
                             }
                         }
@@ -2028,6 +2081,7 @@ private fun OptionsScreen(
                                     ),
                                 )
                                 FilterChip(
+                                    enabled = service.supports(OutputMode.DLNA_SPOTIFY_CONNECT),
                                     selected = uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT,
                                     onClick = {
                                         engine.switchOutputQuick(OutputMode.DLNA_SPOTIFY_CONNECT)
@@ -2041,6 +2095,7 @@ private fun OptionsScreen(
                                     ),
                                 )
                                 FilterChip(
+                                    enabled = service.supports(OutputMode.CHROMECAST),
                                     selected = uiState.settings.outputMode == OutputMode.CHROMECAST,
                                     onClick = {
                                         engine.switchOutputQuick(OutputMode.CHROMECAST)
@@ -2326,8 +2381,8 @@ private fun SettingsGroupSection(
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text(
             text = header,
-            color = Color.White.copy(alpha = 0.48f),
-            fontSize = 11.sp,
+            color = Color.White.copy(alpha = 0.70f),
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = 0.9.sp,
             modifier = Modifier.padding(horizontal = 6.dp),
@@ -2409,7 +2464,7 @@ private fun SettingsSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(
                 horizontal = if (compactPadding) 0.dp else 16.dp,
                 vertical = if (compactPadding) 4.dp else 12.dp,
@@ -2424,7 +2479,7 @@ private fun SettingsSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = SpotifyGreen,

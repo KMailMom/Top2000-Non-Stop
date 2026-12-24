@@ -180,7 +180,7 @@ class SwitchStateMachine {
             return SwitchAction.UpdateNewsStage(
                 stage = NewsStage.SECOND_BLOCK,
                 eventType = "intro",
-                message = "2e reclame-intro herkend (${(input.introScore * 100).toInt()}%) na nieuws/verkeer — blijft op Spotify tot 2e outro",
+                message = "2e reclame-intro herkend (${(input.introScore * 100).toInt()}%) na nieuws/verkeer — muziek speelt door tot 2e outro",
             )
         }
 
@@ -196,7 +196,7 @@ class SwitchStateMachine {
             return SwitchAction.UpdateNewsStage(
                 stage = NewsStage.SECOND_BLOCK,
                 eventType = "intro",
-                message = "2e reclameblok bevestigd via spot-pauzes (${input.spotPauses60s} pauzes/min na nieuws) — blijft op Spotify tot 2e outro",
+                message = "2e reclameblok bevestigd via spot-pauzes (${input.spotPauses60s} pauzes/min na nieuws) — muziek speelt door tot 2e outro",
             )
         }
 

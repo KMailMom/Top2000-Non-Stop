@@ -13,6 +13,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -94,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import nl.top2000.radio2skipper.R
 import nl.top2000.radio2skipper.data.NowPlayingFetcher
 import nl.top2000.radio2skipper.model.AppSettings
+import nl.top2000.radio2skipper.model.MusicService
 import nl.top2000.radio2skipper.model.OutputMode
 import nl.top2000.radio2skipper.model.RadioUiState
 import nl.top2000.radio2skipper.service.Radio2Engine
@@ -119,8 +123,9 @@ fun SetupWizardScreen(
     onFinish: () -> Unit,
 ) {
     val context = LocalContext.current
-    var step by remember { mutableIntStateOf(0) }
-    var notifGranted by remember { mutableStateOf(Build.VERSION.SDK_INT < 33) }
+    val service = uiState.settings.musicService
+    var step by rememberSaveable { mutableIntStateOf(0) }
+    var notifGranted by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
     var showManualSonosIp by remember { mutableStateOf(false) }
     var manualSonosIp by remember { mutableStateOf("") }
 
@@ -139,14 +144,21 @@ fun SetupWizardScreen(
         mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
     }
 
+    // The user may grant or refuse permissions in Android's own screens: always show the actual state
+    LifecycleResumeEffect(Unit) {
+        batteryUnrestricted = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        notifGranted = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        onPauseOrDispose { }
+    }
+
     LaunchedEffect(step, uiState.settings.outputMode) {
-        if (step == 2 && uiState.settings.outputMode == OutputMode.SONOS && uiState.sonosSpeakers.isEmpty()) {
+        if (step == 3 && uiState.settings.outputMode == OutputMode.SONOS && uiState.sonosSpeakers.isEmpty()) {
             engine.scanSonos()
         }
-        if (step == 2 && uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT && uiState.dlnaDevices.isEmpty()) {
+        if (step == 3 && uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT && uiState.dlnaDevices.isEmpty()) {
             engine.scanDlnaDevices()
         }
-        if (step == 2 && uiState.settings.outputMode == OutputMode.CHROMECAST && uiState.chromecastDevices.isEmpty()) {
+        if (step == 3 && uiState.settings.outputMode == OutputMode.CHROMECAST && uiState.chromecastDevices.isEmpty()) {
             engine.scanChromecastDevices()
         }
     }
@@ -171,7 +183,7 @@ fun SetupWizardScreen(
                 .padding(horizontal = 24.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // TOP BAR: 4 FOCUS DOTS + SKIP
+            // TOP BAR: FOCUS DOTS + SKIP
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -181,7 +193,7 @@ fun SetupWizardScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    repeat(4) { i ->
+                    repeat(LAST_STEP + 1) { i ->
                         Box(
                             modifier = Modifier
                                 .height(6.dp)
@@ -200,7 +212,7 @@ fun SetupWizardScreen(
 
                 Text(
                     text = "Overslaan",
-                    color = Color.White.copy(alpha = 0.52f),
+                    color = Color.White.copy(alpha = 0.75f),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
@@ -209,7 +221,7 @@ fun SetupWizardScreen(
                             engine.updateSettings { it.copy(setupCompleted = true) }
                             onFinish()
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 12.dp, vertical = 14.dp),
                 )
             }
 
@@ -241,7 +253,7 @@ fun SetupWizardScreen(
 
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = "Klaar in 30 seconden",
+                                    text = "Top 2000 zonder reclame",
                                     color = Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 23.sp,
@@ -249,7 +261,7 @@ fun SetupWizardScreen(
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Luister live naar NPO Radio 2 en wissel bij reclame automatisch naar jouw Spotify-muziek.",
+                                    text = "Luister live naar NPO Radio 2 en hoor bij reclame automatisch je eigen Spotify- of YouTube Music-lijst.",
                                     color = TextMuted,
                                     fontSize = 13.5.sp,
                                     lineHeight = 19.sp,
@@ -291,7 +303,6 @@ fun SetupWizardScreen(
                                                 data = Uri.parse("package:${context.packageName}")
                                             }
                                             context.startActivity(intent)
-                                            batteryUnrestricted = true
                                         }
                                     },
                                 )
@@ -299,8 +310,32 @@ fun SetupWizardScreen(
                         }
                     }
 
-                    // STEP 2: CHOOSE SPEAKER / OUTPUT (3 LARGE FOCUS CARDS)
+                    // STEP 2: CHOOSE MUSIC SERVICE
                     1 -> {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "Wat wil je horen tijdens reclame?",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 23.sp,
+                                    lineHeight = 29.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    text = "Je kiest straks de afspeellijst. Wisselen kan later altijd.",
+                                    color = TextMuted,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            MusicServicePicker(uiState, engine::selectMusicService)
+                        }
+                    }
+
+                    // STEP 3: CHOOSE SPEAKER / OUTPUT
+                    2 -> {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -330,26 +365,28 @@ fun SetupWizardScreen(
                             FocusOutputCard(
                                 icon = Icons.Rounded.SpeakerGroup,
                                 title = "Sonos (WiFi)",
-                                subtitle = "Speelt Radio 2 en jouw Spotify-lijst rechtstreeks op je Sonos-boxen",
+                                subtitle = "Speelt Radio 2 en je ${service.label}-lijst rechtstreeks op je Sonos-boxen",
                                 selected = uiState.settings.outputMode == OutputMode.SONOS,
                                 onClick = { engine.updateSettings { it.copy(outputMode = OutputMode.SONOS) } },
                             )
 
-                            FocusOutputCard(
-                                icon = Icons.Rounded.CastConnected,
-                                title = "WiFi-speaker",
-                                subtitle = "WiiM, HEOS, Bluesound of andere Spotify Connect speaker",
-                                selected = uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT,
-                                onClick = { engine.updateSettings { it.copy(outputMode = OutputMode.DLNA_SPOTIFY_CONNECT) } },
-                            )
+                            if (service.supports(OutputMode.CHROMECAST)) {
+                                FocusOutputCard(
+                                    icon = Icons.Rounded.CastConnected,
+                                    title = "WiFi-speaker",
+                                    subtitle = "WiiM, HEOS, Bluesound of andere Spotify Connect speaker",
+                                    selected = uiState.settings.outputMode == OutputMode.DLNA_SPOTIFY_CONNECT,
+                                    onClick = { engine.updateSettings { it.copy(outputMode = OutputMode.DLNA_SPOTIFY_CONNECT) } },
+                                )
 
-                            FocusOutputCard(
-                                icon = Icons.Rounded.CastConnected,
-                                title = "Chromecast",
-                                subtitle = "Google Nest Audio/Mini, Chromecast of Google TV via Google Cast",
-                                selected = uiState.settings.outputMode == OutputMode.CHROMECAST,
-                                onClick = { engine.updateSettings { it.copy(outputMode = OutputMode.CHROMECAST) } },
-                            )
+                                FocusOutputCard(
+                                    icon = Icons.Rounded.CastConnected,
+                                    title = "Chromecast",
+                                    subtitle = "Google Nest Audio/Mini, Chromecast of Google TV via Google Cast",
+                                    selected = uiState.settings.outputMode == OutputMode.CHROMECAST,
+                                    onClick = { engine.updateSettings { it.copy(outputMode = OutputMode.CHROMECAST) } },
+                                )
+                            }
 
                             FocusOutputCard(
                                 icon = Icons.Rounded.BluetoothAudio,
@@ -358,11 +395,20 @@ fun SetupWizardScreen(
                                 selected = uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH,
                                 onClick = { engine.updateSettings { it.copy(outputMode = OutputMode.PHONE_BLUETOOTH) } },
                             )
+                            if (!service.supports(OutputMode.CHROMECAST)) {
+                                Text(
+                                    "Chromecast en WiFi-speakers werken alleen met Spotify.",
+                                    color = TextMuted,
+                                    fontSize = 12.5.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
 
-                    // STEP 3: CONNECT MUSIC + RECOMMENDED PLAYLIST COVER
-                    2 -> {
+                    // STEP 4: CONNECT MUSIC + RECOMMENDED PLAYLIST COVER
+                    3 -> {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -370,83 +416,14 @@ fun SetupWizardScreen(
                         ) {
                             when (uiState.settings.outputMode) {
                                 OutputMode.PHONE_BLUETOOTH -> {
-                                    Image(
-                                        painter = painterResource(R.drawable.default_playlist_cover),
-                                        contentDescription = AppSettings.DEFAULT_PLAYLIST_NAME,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(148.dp)
-                                            .shadow(20.dp, RoundedCornerShape(20.dp))
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp)),
+                                    Text(
+                                        text = "Zet je lijst klaar",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 23.sp,
+                                        textAlign = TextAlign.Center,
                                     )
-
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            text = "AANBEVOLEN AFSPEELLIJST",
-                                            color = TopGoldLight,
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            letterSpacing = 1.sp,
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            text = AppSettings.DEFAULT_PLAYLIST_NAME,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 20.sp,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            text = "Nummers die ooit in de Top 2000 stonden, maar nu net buiten de lijst vallen. Zo blijft het tijdens reclame 100% Top 2000-sfeer!",
-                                            color = TextMuted,
-                                            fontSize = 13.sp,
-                                            lineHeight = 18.5.sp,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
-
-                                    Button(
-                                        onClick = {
-                                            engine.beginSpotifyWakeFlow(context, startRadioOnReturn = false)
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = SpotifyGreen,
-                                            contentColor = Color(0xFF041D0C),
-                                        ),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                                    ) {
-                                        Icon(
-                                            if (uiState.phoneSpotifyPrimed) Icons.Rounded.CheckCircle else Icons.AutoMirrored.Rounded.OpenInNew,
-                                            null,
-                                            Modifier.size(18.dp),
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = if (uiState.phoneSpotifyPrimed) "✓ Spotify staat klaar!" else "Zet lijst in 1 tik klaar op shuffle",
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 14.sp,
-                                        )
-                                    }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(Color.White.copy(alpha = 0.055f))
-                                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
-                                            .padding(12.dp),
-                                    ) {
-                                        Text(
-                                            text = "De lijst start vanzelf in Spotify. Controleer 1× dat 🔀 Shuffle aan staat en tik op de Terug-knop — wij pauzeren Spotify automatisch! (Je hoeft zelf niets te pauzeren.)",
-                                            color = Color.White.copy(alpha = 0.80f),
-                                            fontSize = 12.sp,
-                                            lineHeight = 17.sp,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
+                                    PhonePlaylistSection(uiState, engine)
                                 }
 
                                 OutputMode.SONOS -> {
@@ -475,12 +452,21 @@ fun SetupWizardScreen(
                                         }
 
                                         // Recommended playlist showcase with real cover
-                                        DefaultPlaylistShowcaseCard(
-                                            compactHint = "Zet deze lijst in de Sonos-app bij 'Sonos Favorieten', dan kies je hem hieronder direct aan!",
-                                            onOpenInSpotify = {
-                                                NowPlayingFetcher.openSpotifyApp(context, AppSettings.DEFAULT_PLAYLIST_URL)
-                                            },
-                                        )
+                                        if (service == MusicService.SPOTIFY) {
+                                            DefaultPlaylistShowcaseCard(
+                                                compactHint = "Zet deze lijst in de Sonos-app bij 'Sonos Favorieten', dan kies je hem hieronder direct aan!",
+                                                onOpenInSpotify = {
+                                                    NowPlayingFetcher.openSpotifyApp(context, AppSettings.DEFAULT_PLAYLIST_URL)
+                                                },
+                                            )
+                                        } else {
+                                            Text(
+                                                "Koppel YouTube Music in de Sonos-app en voeg je lijst daar toe aan Sonos Favorieten. Daarna kies je hem hieronder.",
+                                                color = Color.White.copy(alpha = 0.85f),
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp,
+                                            )
+                                        }
 
                                         // Discovered Sonos speakers
                                         if (uiState.sonosSpeakers.isNotEmpty()) {
@@ -536,7 +522,7 @@ fun SetupWizardScreen(
                                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 uiState.sonosFavorites.forEach { fav ->
                                                     FilterChip(
-                                                        selected = uiState.settings.sonosFavoriteTitle == fav.title,
+                                                        selected = uiState.settings.activeSonosFavorite == fav.title,
                                                         onClick = { engine.selectSonosFavorite(fav.title) },
                                                         label = { Text(if (fav.isSpotify) "🎵 ${fav.title}" else fav.title) },
                                                         colors = FilterChipDefaults.filterChipColors(
@@ -573,7 +559,7 @@ fun SetupWizardScreen(
                         }
                     }
 
-                    // STEP 4: COMMERCIAL RULES + FAIL-SAFE + FULL CLEAR EXPLANATION
+                    // STEP 5: COMMERCIAL RULES + FAIL-SAFE + FULL CLEAR EXPLANATION
                     else -> {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -611,7 +597,7 @@ fun SetupWizardScreen(
                             ) {
                                 SetupSwitchLine(
                                     title = "Nieuws & verkeer overslaan",
-                                    subtitle = "Blijf rond het hele uur op Spotify tot na het 2e reclameblok",
+                                    subtitle = "Je muziek speelt rond het hele uur door tot na het 2e blok",
                                     checked = uiState.settings.skipNewsAndTraffic,
                                     onCheckedChange = { v -> engine.updateSettings { it.copy(skipNewsAndTraffic = v) } },
                                 )
@@ -619,7 +605,7 @@ fun SetupWizardScreen(
                                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
                                 SetupSwitchLine(
-                                    title = "Spotify-nummer hervatten",
+                                    title = "Nummer hervatten",
                                     subtitle = "Ga bij het volgende blok verder waar je was gebleven",
                                     checked = uiState.settings.resumeTrackEachBreak,
                                     onCheckedChange = { v -> engine.updateSettings { it.copy(resumeTrackEachBreak = v) } },
@@ -700,7 +686,7 @@ fun SetupWizardScreen(
 
                 Button(
                     onClick = {
-                        if (step < 3) {
+                        if (step < LAST_STEP) {
                             step += 1
                         } else {
                             engine.updateSettings { it.copy(setupCompleted = true) }
@@ -708,8 +694,8 @@ fun SetupWizardScreen(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (step == 3) RadioRed else Color.White,
-                        contentColor = if (step == 3) Color.White else Color(0xFF0A1118),
+                        containerColor = if (step == LAST_STEP) RadioRed else Color.White,
+                        contentColor = if (step == LAST_STEP) Color.White else Color(0xFF0A1118),
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -717,7 +703,7 @@ fun SetupWizardScreen(
                         .height(50.dp),
                 ) {
                     Text(
-                        text = if (step == 3) "Start Top 2000 Non-Stop ▶" else "Doorgaan",
+                        text = if (step == LAST_STEP) "Start Top 2000 Non-Stop ▶" else "Doorgaan",
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 15.sp,
                     )
@@ -726,6 +712,8 @@ fun SetupWizardScreen(
         }
     }
 }
+
+private const val LAST_STEP = 4
 
 @Composable
 fun FailSafeExplanationCard(
@@ -778,7 +766,7 @@ fun FailSafeExplanationCard(
                 )
                 ExplainBullet(
                     lead = "3. Automatisch wisselen: ",
-                    body = "Bij de intro schakelt hij vloeiend over naar Spotify; bij de outro direct terug naar Radio 2. Staat 'Nieuws & verkeer overslaan' aan, dan wacht hij op de 2e outro.",
+                    body = "Bij de intro schakelt hij vloeiend over naar je eigen muziek; bij de outro direct terug naar Radio 2. Staat 'Nieuws & verkeer overslaan' aan, dan wacht hij op de 2e outro.",
                 )
                 ExplainBullet(
                     lead = "4. Waarom de noodrem ($minsText / blok)? ",

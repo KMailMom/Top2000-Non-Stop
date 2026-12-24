@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import nl.top2000.radio2skipper.BuildConfig
 import nl.top2000.radio2skipper.audio.AudioFileDecoder
 import nl.top2000.radio2skipper.audio.DelayedMp3Buffer
 import nl.top2000.radio2skipper.audio.DetectionResult
@@ -25,6 +26,7 @@ import nl.top2000.radio2skipper.audio.JingleDetector
 import nl.top2000.radio2skipper.audio.LiveMp3PcmDecoder
 import nl.top2000.radio2skipper.audio.LocalStreamServer
 import nl.top2000.radio2skipper.data.NowPlayingFetcher
+import nl.top2000.radio2skipper.data.PlaylistLinks
 import nl.top2000.radio2skipper.data.SettingsRepository
 import nl.top2000.radio2skipper.data.Top2000HistoryRepository
 import nl.top2000.radio2skipper.cast.ChromecastController
@@ -34,14 +36,19 @@ import nl.top2000.radio2skipper.net.UpdateChecker
 import nl.top2000.radio2skipper.model.ChromecastDeviceInfo
 import nl.top2000.radio2skipper.model.DlnaDeviceInfo
 import nl.top2000.radio2skipper.model.LogEntry
+import nl.top2000.radio2skipper.model.MusicService
 import nl.top2000.radio2skipper.model.NewsStage
 import nl.top2000.radio2skipper.model.NowPlayingInfo
 import nl.top2000.radio2skipper.model.OutputMode
 import nl.top2000.radio2skipper.model.PlaybackMode
+import nl.top2000.radio2skipper.model.PlaylistLinkFeedback
+import nl.top2000.radio2skipper.model.PlaylistLinkStatus
 import nl.top2000.radio2skipper.model.RadioUiState
 import nl.top2000.radio2skipper.model.ScorePoint
 import nl.top2000.radio2skipper.model.SonosSpeakerInfo
 import nl.top2000.radio2skipper.model.StreamStatus
+import nl.top2000.radio2skipper.playback.MusicApps
+import nl.top2000.radio2skipper.playback.MusicSessionBridge
 import nl.top2000.radio2skipper.playback.PhoneAudioController
 import nl.top2000.radio2skipper.sonos.SonosController
 import nl.top2000.radio2skipper.spotify.SpotifyConnectController
@@ -69,7 +76,12 @@ class Radio2Engine private constructor(private val appContext: Context) {
         getDelaySeconds = { _uiState.value.settings.delaySeconds },
     )
     private val sonosController = SonosController(appContext)
-    private val phoneController = PhoneAudioController(appContext)
+    private val musicBridge = MusicSessionBridge(appContext)
+    private val phoneController = PhoneAudioController(
+        context = appContext,
+        bridge = musicBridge,
+        getMusicPackage = { MusicApps.resolvePackage(appContext, _uiState.value.settings) },
+    )
     private val dlnaController = DlnaController(appContext)
     private val chromecastController = ChromecastController(appContext)
     private val spotifyConnect = SpotifyConnectController(appContext)
@@ -91,7 +103,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
     private var ingestJob: Job? = null
     private var telemetryJob: Job? = null
     private var switchJob: Job? = null
-    private var spotifyCheckJob: Job? = null
+    private var musicCheckJob: Job? = null
 
     @Volatile private var lastIntroScore = 0f
     @Volatile private var lastIntroName = ""
@@ -113,9 +125,18 @@ class Radio2Engine private constructor(private val appContext: Context) {
     private var pauseSecSilMs: Int = 0
     private val pauseWindow60s = ArrayDeque<Pair<Long, Int>>()
     private var spotPauses60s: Int = 0
-    @Volatile private var awaitingSpotifyWakeReturn: Boolean = false
-    @Volatile private var startRadioAfterSpotifyWake: Boolean = false
+    @Volatile private var awaitingMusicWakeReturn: Boolean = false
+    @Volatile private var startRadioAfterMusicWake: Boolean = false
     @Volatile private var spotifyBroadcastSeenDuringWake: Boolean = false
+
+    /** Set by the activity; now-playing polling is pointless while nobody is watching or listening. */
+    @Volatile private var uiVisible: Boolean = false
+
+    private val musicLabel: String get() = _uiState.value.settings.musicService.label
+
+    /** Spotify's Web API may only be used while Spotify is the chosen music source. */
+    private fun canUseSpotifyApi(): Boolean =
+        _uiState.value.settings.musicService == MusicService.SPOTIFY && spotifyConnect.isLoggedIn()
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
@@ -131,12 +152,13 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 action != "com.spotify.music.playbackstatechanged" &&
                 action != "com.spotify.music.queuechanged"
             ) return
+            if (_uiState.value.settings.musicService != MusicService.SPOTIFY) return
             val track = intent.getStringExtra("track")?.trim().orEmpty()
             val artist = intent.getStringExtra("artist")?.trim().orEmpty()
             val isPlayingBroadcast = intent.getBooleanExtra("playing", false)
             if (isPlayingBroadcast) {
                 spotifyBroadcastSeenDuringWake = true
-                _uiState.update { it.copy(spotifySleepingWarning = false, phoneSpotifyPrimed = true) }
+                _uiState.update { it.copy(musicAppSleepingWarning = false, musicAppPrimed = true) }
             }
             if (track.isNotBlank() || artist.isNotBlank()) {
                 val enriched = enrichWithTop2000(
@@ -196,8 +218,8 @@ class Radio2Engine private constructor(private val appContext: Context) {
     }
 
     fun currentAppVersion(): String = runCatching {
-        appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: "1.6.0"
-    }.getOrDefault("1.6.0")
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: BuildConfig.VERSION_NAME
+    }.getOrDefault(BuildConfig.VERSION_NAME)
 
     fun checkForUpdates(manual: Boolean = false) {
         scope.launch {
@@ -223,35 +245,207 @@ class Radio2Engine private constructor(private val appContext: Context) {
             var tick = 0
             while (isActive) {
                 val st = _uiState.value
-                // Poll NPO Radio 2 Now Playing every ~12 seconds (every 3rd loop tick)
-                if (tick % 3 == 0) {
+                if (!uiVisible && !st.isRunning) {
+                    tick = 0
+                    delay(1_000L)
+                    continue
+                }
+                if (tick % 12 == 0) {
                     val r2 = NowPlayingFetcher.fetchRadio2NowPlaying()
                     if (r2 != null) {
                         _uiState.update { it.copy(radioNowPlaying = enrichWithTop2000(r2)) }
                     }
                 }
-                // Poll Sonos or Spotify Connect Now Playing every 4s
-                if (st.playbackMode != PlaybackMode.RADIO) {
-                    if (st.settings.outputMode == OutputMode.SONOS && st.settings.sonosSpeakerIp.isNotBlank()) {
-                        val sonosTrack = sonosController.getNowPlaying(st.settings.sonosSpeakerIp)
-                        if (sonosTrack != null) {
-                            _uiState.update { it.copy(musicNowPlaying = enrichWithTop2000(sonosTrack)) }
-                        }
-                    } else if (spotifyConnect.isLoggedIn()) {
-                        val spTrack = spotifyConnect.getCurrentlyPlaying()
-                        if (spTrack != null) {
-                            _uiState.update { it.copy(musicNowPlaying = enrichWithTop2000(spTrack)) }
-                        }
-                    }
+                // Media sessions are local and cheap (every second); Sonos and the Spotify API go over the network.
+                if (!pollLocalMusicSession() && tick % 4 == 0) {
+                    pollRemoteMusicNowPlaying()
                 }
                 tick += 1
-                delay(4_000L)
+                delay(1_000L)
             }
         }
     }
 
+    /** Reads title and artwork from the music app on this phone. Returns false when that is not possible. */
+    private fun pollLocalMusicSession(): Boolean {
+        val st = _uiState.value
+        if (st.playbackMode == PlaybackMode.RADIO || st.settings.outputMode != OutputMode.PHONE_BLUETOOTH) return false
+        val pkg = MusicApps.resolvePackage(appContext, st.settings)
+        val track = musicBridge.nowPlaying(pkg, st.settings.musicService) ?: return false
+        val cur = st.musicNowPlaying
+        val sameTrack = cur.title == track.title && cur.artist == track.artist
+        // Every read returns a new Bitmap instance; only publish real changes so the UI does not redraw.
+        if (sameTrack && (cur.artworkBitmap != null || track.artworkBitmap == null)) return true
+        _uiState.update { it.copy(musicNowPlaying = enrichWithTop2000(track)) }
+        if (track.artworkBitmap == null) {
+            scope.launch {
+                val art = NowPlayingFetcher.fetchHdArtworkByQuery(track.artist, track.title)
+                if (art.isNotBlank()) {
+                    _uiState.update { now ->
+                        if (now.musicNowPlaying.title == track.title && now.musicNowPlaying.artist == track.artist) {
+                            now.copy(musicNowPlaying = now.musicNowPlaying.copy(artworkUrl = art))
+                        } else now
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun pollRemoteMusicNowPlaying() {
+        val st = _uiState.value
+        if (st.playbackMode == PlaybackMode.RADIO) return
+        val track = if (st.settings.outputMode == OutputMode.SONOS && st.settings.sonosSpeakerIp.isNotBlank()) {
+            sonosController.getNowPlaying(st.settings.sonosSpeakerIp)
+        } else if (canUseSpotifyApi()) {
+            spotifyConnect.getCurrentlyPlaying()
+        } else null
+        if (track != null) {
+            _uiState.update { it.copy(musicNowPlaying = enrichWithTop2000(track)) }
+        }
+    }
+
+    fun setUiVisible(visible: Boolean) {
+        uiVisible = visible
+        if (visible) refreshMusicAppStatus()
+    }
+
+    /** Re-reads installed apps and permissions; the user can change both outside this app. */
+    fun refreshMusicAppStatus() {
+        scope.launch {
+            val apps = MusicApps.findYouTubeMusicApps(appContext)
+            val access = musicBridge.hasAccess()
+            _uiState.update { it.copy(ytmApps = apps, mediaAccessGranted = access) }
+        }
+    }
+
+    // ---------- Music source (Spotify / YouTube Music) ----------
+    fun selectMusicService(service: MusicService) {
+        val before = _uiState.value
+        if (before.settings.musicService == service) return
+        val playingMusic = before.isRunning && before.playbackMode != PlaybackMode.RADIO
+        if (playingMusic && before.settings.outputMode == OutputMode.PHONE_BLUETOOTH) {
+            pausePhoneMusic(before.settings)
+        }
+        updateSettings { it.copy(musicService = service) }
+        _uiState.update {
+            it.copy(
+                musicAppPrimed = false,
+                musicAppWakeSkipped = false,
+                musicAppSleepingWarning = false,
+                musicNowPlaying = NowPlayingInfo(),
+                playlistLink = PlaylistLinkFeedback(),
+            )
+        }
+        addLog("info", "Muziekbron gewijzigd naar ${service.label}")
+
+        val output = before.settings.outputMode
+        when {
+            !service.supports(output) -> {
+                switchOutputQuick(OutputMode.PHONE_BLUETOOTH)
+                showToast("${service.label} werkt niet via deze speaker. Geluid gaat nu via je telefoon.", long = true)
+            }
+            output == OutputMode.SONOS -> {
+                loadSonosFavorites(before.settings.sonosSpeakerIp)
+                if (playingMusic && _uiState.value.settings.activeSonosFavorite.isNotBlank()) {
+                    scope.launch { executeSonosSwitch(before.playbackMode) }
+                }
+            }
+            playingMusic -> {
+                switchJob?.cancel()
+                switchJob = scope.launch {
+                    delay(300L)
+                    startPhoneMusic(_uiState.value.settings)
+                }
+            }
+        }
+    }
+
+    fun selectYouTubeMusicApp(packageName: String) {
+        updateSettings { it.copy(ytmPackage = packageName) }
+        _uiState.update { it.copy(musicAppPrimed = false) }
+    }
+
+    /**
+     * Handles a playlist link that was pasted in the app or shared from Spotify / YouTube Music.
+     * Also selects the matching service, so the user never has to set it separately.
+     */
+    fun applyPlaylistLink(input: String, onResult: (PlaylistLinkFeedback) -> Unit = {}) {
+        fun publish(status: PlaylistLinkStatus, message: String) {
+            val feedback = PlaylistLinkFeedback(status, message)
+            _uiState.update { it.copy(playlistLink = feedback) }
+            if (status != PlaylistLinkStatus.CHECKING) onResult(feedback)
+        }
+
+        val parsed = PlaylistLinks.parse(input)
+        if (parsed == null) {
+            publish(
+                PlaylistLinkStatus.INVALID,
+                "Dit is geen link naar een afspeellijst. Open de lijst in je muziek-app en kies Delen → Link kopiëren.",
+            )
+            return
+        }
+        selectMusicService(parsed.service)
+        publish(PlaylistLinkStatus.CHECKING, "Lijst controleren...")
+        scope.launch {
+            val lookup = PlaylistLinks.lookup(parsed)
+            val found = lookup as? PlaylistLinks.Lookup.Found
+            val name = found?.title?.ifBlank { null } ?: "Eigen ${parsed.service.label}-lijst"
+            when (parsed.service) {
+                MusicService.SPOTIFY -> {
+                    updateSettings {
+                        it.copy(
+                            phoneSpotifyPlaylistUrl = "https://open.spotify.com/playlist/${parsed.id}",
+                            phoneSpotifyPlaylistName = name,
+                        )
+                    }
+                    if (_uiState.value.settings.outputMode in listOf(OutputMode.CHROMECAST, OutputMode.DLNA_SPOTIFY_CONNECT)) {
+                        selectSpotifyConnectPlaylist("spotify:playlist:${parsed.id}", name)
+                    }
+                }
+                MusicService.YOUTUBE_MUSIC -> updateSettings {
+                    it.copy(
+                        ytmPlaylistId = parsed.id,
+                        ytmPlaylistName = name,
+                        ytmFirstVideoId = found?.firstVideoId.orEmpty(),
+                    )
+                }
+            }
+            _uiState.update { it.copy(musicAppPrimed = false) }
+            addLog("info", "Afspeellijst ingesteld: $name")
+            when (lookup) {
+                is PlaylistLinks.Lookup.Found -> publish(PlaylistLinkStatus.OK, "Ingesteld: $name")
+                PlaylistLinks.Lookup.NotPublic -> publish(
+                    PlaylistLinkStatus.UNVERIFIED,
+                    "Opgeslagen, maar deze lijst is privé of bestaat niet. Privé werkt alleen met het account waarvan de lijst is.",
+                )
+                PlaylistLinks.Lookup.Offline -> publish(
+                    PlaylistLinkStatus.UNVERIFIED,
+                    "Opgeslagen, maar controleren lukte niet. Heb je internet?",
+                )
+            }
+        }
+    }
+
+    fun restoreDefaultPlaylist() {
+        updateSettings {
+            when (it.musicService) {
+                MusicService.SPOTIFY -> it.copy(
+                    phoneSpotifyPlaylistUrl = AppSettings.DEFAULT_PLAYLIST_URL,
+                    phoneSpotifyPlaylistName = AppSettings.DEFAULT_PLAYLIST_NAME,
+                )
+                MusicService.YOUTUBE_MUSIC -> it.copy(
+                    ytmPlaylistId = AppSettings.DEFAULT_YTM_PLAYLIST_ID,
+                    ytmPlaylistName = AppSettings.DEFAULT_YTM_PLAYLIST_NAME,
+                    ytmFirstVideoId = AppSettings.DEFAULT_YTM_FIRST_VIDEO_ID,
+                )
+            }
+        }
+        _uiState.update { it.copy(playlistLink = PlaylistLinkFeedback(), musicAppPrimed = false) }
+    }
+
     fun selectSonosFavorite(title: String) {
-        updateSettings { it.copy(sonosFavoriteTitle = title) }
+        updateSettings { it.withSonosFavorite(title) }
         val st = _uiState.value
         if (st.isRunning && st.settings.outputMode == OutputMode.SONOS && st.playbackMode != PlaybackMode.RADIO) {
             scope.launch { executeSonosSwitch(st.playbackMode) }
@@ -369,6 +563,10 @@ class Radio2Engine private constructor(private val appContext: Context) {
     ) {
         val oldState = _uiState.value
         val oldCfg = oldState.settings
+        if (!oldCfg.musicService.supports(targetOutput)) {
+            showToast("${oldCfg.musicService.label} werkt alleen via telefoon/Bluetooth of Sonos.", long = true)
+            return
+        }
         val oldDlna = currentDlnaDevice()
         val oldCast = currentChromecastDevice()
         val wasRunning = oldState.isRunning
@@ -457,24 +655,23 @@ class Radio2Engine private constructor(private val appContext: Context) {
             val newCfg = _uiState.value.settings
             when (targetOutput) {
                 OutputMode.SONOS -> {
-                    cancelSpotifySleepCheck()
+                    cancelMusicSleepCheck()
                     executeSonosSwitch(curPlaybackMode)
                 }
                 OutputMode.DLNA_SPOTIFY_CONNECT -> {
-                    cancelSpotifySleepCheck()
+                    cancelMusicSleepCheck()
                     executeDlnaSpotifySwitch(curPlaybackMode)
                 }
                 OutputMode.CHROMECAST -> {
-                    cancelSpotifySleepCheck()
+                    cancelMusicSleepCheck()
                     executeChromecastSwitch(curPlaybackMode)
                 }
                 OutputMode.PHONE_BLUETOOTH -> {
                     if (curPlaybackMode == PlaybackMode.RADIO) {
-                        cancelSpotifySleepCheck()
+                        cancelMusicSleepCheck()
                         phoneController.startRadio(localServer.port, newCfg.phoneRadioVolume, 0.8f)
                     } else {
-                        phoneController.switchToMusicApp(newCfg.resumeTrackEachBreak, 0.5f)
-                        startSpotifySleepCheck(1800L)
+                        startPhoneMusic(newCfg, fadeSeconds = 0.5f)
                     }
                 }
             }
@@ -659,8 +856,9 @@ class Radio2Engine private constructor(private val appContext: Context) {
         scope.launch {
             val favs = runCatching { sonosController.listFavorites(speakerIp) }.getOrDefault(emptyList())
             var updatedSettings = _uiState.value.settings
-            val hasMatchingSaved = favs.any { it.title.equals(updatedSettings.sonosFavoriteTitle, ignoreCase = true) }
-            if (updatedSettings.sonosFavoriteTitle.isBlank() || !hasMatchingSaved) {
+            val hasMatchingSaved = favs.any { it.title.equals(updatedSettings.activeSonosFavorite, ignoreCase = true) }
+            // Never guess a favorite for YouTube Music: Sonos does not reliably tell us which service it belongs to.
+            if (updatedSettings.musicService == MusicService.SPOTIFY && !hasMatchingSaved) {
                 val preferred = favs.firstOrNull {
                     it.uri.contains(AppSettings.DEFAULT_PLAYLIST_ID, ignoreCase = true) ||
                         it.title.contains("Verdwenen uit de Top 2000", ignoreCase = true)
@@ -789,7 +987,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         switchJob?.cancel()
         ingestJob?.cancel()
         telemetryJob?.cancel()
-        cancelSpotifySleepCheck()
+        cancelMusicSleepCheck()
         switchJob = null
         ingestJob = null
         telemetryJob = null
@@ -836,8 +1034,8 @@ class Radio2Engine private constructor(private val appContext: Context) {
         addLog("info", "Luisteren gestopt")
     }
 
-    fun dismissSpotifySleepingWarning() {
-        _uiState.update { it.copy(spotifySleepingWarning = false) }
+    fun dismissMusicAppSleepingWarning() {
+        _uiState.update { it.copy(musicAppSleepingWarning = false) }
     }
 
     fun clearSwitchError() {
@@ -854,8 +1052,8 @@ class Radio2Engine private constructor(private val appContext: Context) {
         }
     }
 
-    fun skipPhoneSpotifyWakePrompt() {
-        _uiState.update { it.copy(phoneSpotifyWakeSkipped = true) }
+    fun skipMusicAppWakePrompt() {
+        _uiState.update { it.copy(musicAppWakeSkipped = true) }
     }
 
     /**
@@ -863,24 +1061,23 @@ class Radio2Engine private constructor(private val appContext: Context) {
      * immediately. When the user presses Back to return to our app, [onAppResumed] automatically pauses
      * Spotify (if in Radio mode) and optionally starts Radio 2 right away.
      */
-    fun beginSpotifyWakeFlow(context: Context, startRadioOnReturn: Boolean) {
-        awaitingSpotifyWakeReturn = true
-        startRadioAfterSpotifyWake = startRadioOnReturn
+    fun beginMusicWakeFlow(context: Context, startRadioOnReturn: Boolean) {
+        awaitingMusicWakeReturn = true
+        startRadioAfterMusicWake = startRadioOnReturn
         spotifyBroadcastSeenDuringWake = false
-        _uiState.update { it.copy(spotifySleepingWarning = false) }
-        NowPlayingFetcher.openSpotifyApp(
-            context = context,
-            playlistUrlOrUri = _uiState.value.settings.phoneSpotifyPlaylistUrl,
-            autoPlay = true,
-        )
+        _uiState.update { it.copy(musicAppSleepingWarning = false) }
+        if (!MusicApps.openPlaylist(context, _uiState.value.settings)) {
+            awaitingMusicWakeReturn = false
+            startRadioAfterMusicWake = false
+        }
     }
 
     /** Called by MainActivity.onResume() to auto-pause Spotify when returning from our 1-tap wake flow. */
     fun onAppResumed(context: Context) {
-        if (!awaitingSpotifyWakeReturn) return
-        val shouldStartRadio = startRadioAfterSpotifyWake
-        awaitingSpotifyWakeReturn = false
-        startRadioAfterSpotifyWake = false
+        if (!awaitingMusicWakeReturn) return
+        val shouldStartRadio = startRadioAfterMusicWake
+        awaitingMusicWakeReturn = false
+        startRadioAfterMusicWake = false
 
         scope.launch {
             delay(180L)
@@ -890,23 +1087,24 @@ class Radio2Engine private constructor(private val appContext: Context) {
 
             if (inMusicMode) {
                 // Already in commercial / Spotify mode: let Spotify keep playing!
-                _uiState.update { it.copy(phoneSpotifyPrimed = true, spotifySleepingWarning = false) }
+                _uiState.update { it.copy(musicAppPrimed = true, musicAppSleepingWarning = false) }
                 return@launch
             }
 
             // Pause Spotify automatically so user never has to tap Pause manually
             phoneController.pauseExternalMusic()
+            keepMusicAppPaused()
             _uiState.update {
                 it.copy(
-                    phoneSpotifyPrimed = true,
-                    phoneSpotifyWakeSkipped = false,
-                    spotifySleepingWarning = false,
+                    musicAppPrimed = true,
+                    musicAppWakeSkipped = false,
+                    musicAppSleepingWarning = false,
                 )
             }
             addLog(
                 "info",
-                if (heardSpotify) "Spotify wakker gemaakt en automatisch gepauzeerd — klaar voor reclame"
-                else "Spotify geopend en gepauzeerd — klaar voor reclame",
+                if (heardSpotify) "$musicLabel gestart en automatisch gepauzeerd, klaar voor reclame"
+                else "$musicLabel geopend en gepauzeerd, klaar voor reclame",
             )
 
             if (shouldStartRadio && !_uiState.value.isRunning) {
@@ -915,7 +1113,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     android.widget.Toast.makeText(
                         context,
-                        "✓ Spotify staat klaar! Radio 2 start nu.",
+                        "✓ $musicLabel staat klaar! Radio 2 start nu.",
                         android.widget.Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -923,7 +1121,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     android.widget.Toast.makeText(
                         context,
-                        "✓ Spotify staat klaar voor het eerste reclameblok!",
+                        "✓ $musicLabel staat klaar voor het eerste reclameblok!",
                         android.widget.Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -931,38 +1129,64 @@ class Radio2Engine private constructor(private val appContext: Context) {
         }
     }
 
-    private fun cancelSpotifySleepCheck() {
-        spotifyCheckJob?.cancel()
-        spotifyCheckJob = null
-        if (_uiState.value.spotifySleepingWarning) {
-            _uiState.update { it.copy(spotifySleepingWarning = false) }
+    /**
+     * Someone who returns quickly is back before the playlist has finished loading. The music app then
+     * starts after our pause command and would play over Radio 2, so keep an eye on it for a few seconds.
+     */
+    private fun keepMusicAppPaused() {
+        scope.launch {
+            repeat(8) {
+                delay(700L)
+                if (_uiState.value.playbackMode != PlaybackMode.RADIO) return@launch
+                if (phoneController.isMusicAppSessionPlaying()) phoneController.pauseExternalMusic()
+            }
         }
     }
 
-    private fun startSpotifySleepCheck(initialDelayMs: Long) {
-        spotifyCheckJob?.cancel()
-        _uiState.update { it.copy(spotifySleepingWarning = false) }
-        spotifyCheckJob = scope.launch {
+    private fun cancelMusicSleepCheck() {
+        musicCheckJob?.cancel()
+        musicCheckJob = null
+        if (_uiState.value.musicAppSleepingWarning) {
+            _uiState.update { it.copy(musicAppSleepingWarning = false) }
+        }
+    }
+
+    private fun startMusicSleepCheck(initialDelayMs: Long) {
+        musicCheckJob?.cancel()
+        _uiState.update { it.copy(musicAppSleepingWarning = false) }
+        musicCheckJob = scope.launch {
             delay(initialDelayMs.coerceAtLeast(1000L))
-            var loggedWarning = false
+            var silentChecks = 0
+            var hasPlayed = false
             while (isActive) {
                 val st = _uiState.value
                 if (!st.isRunning || st.settings.outputMode != OutputMode.PHONE_BLUETOOTH || st.playbackMode == PlaybackMode.RADIO) {
-                    _uiState.update { it.copy(spotifySleepingWarning = false) }
+                    _uiState.update { it.copy(musicAppSleepingWarning = false) }
                     break
                 }
-                val playing = phoneController.isExternalMusicPlaying()
-                if (playing) {
-                    if (st.spotifySleepingWarning || !st.phoneSpotifyPrimed) {
-                        _uiState.update { it.copy(spotifySleepingWarning = false, phoneSpotifyPrimed = true) }
-                        if (st.spotifySleepingWarning) {
-                            addLog("info", "Spotify speelt nu actief door op de achtergrond")
+                if (phoneController.isExternalMusicPlaying()) {
+                    if (st.musicAppSleepingWarning) {
+                        addLog("info", "$musicLabel speelt nu actief door op de achtergrond")
+                    }
+                    if (st.musicAppSleepingWarning || !st.musicAppPrimed) {
+                        _uiState.update { it.copy(musicAppSleepingWarning = false, musicAppPrimed = true) }
+                    }
+                    silentChecks = 0
+                    hasPlayed = true
+                } else if (hasPlayed) {
+                    // Music did start and was stopped later, most likely by the user or a phone call.
+                    // Never restart it behind their back; only offer the option inside the app.
+                    silentChecks += 1
+                    if (silentChecks == 2) _uiState.update { it.copy(musicAppSleepingWarning = true) }
+                } else {
+                    silentChecks += 1
+                    when (silentChecks) {
+                        1 -> phoneController.retryPlay()
+                        2 -> {
+                            _uiState.update { it.copy(musicAppSleepingWarning = true, musicAppPrimed = false) }
+                            addLog("error", "Geen geluid van $musicLabel. Open de app via de melding of het hoofdscherm.")
                         }
                     }
-                } else if (!loggedWarning) {
-                    loggedWarning = true
-                    _uiState.update { it.copy(spotifySleepingWarning = true) }
-                    addLog("info", "Geen geluid van Spotify — open Spotify even handmatig en druk op Play")
                 }
                 delay(1500L)
             }
@@ -978,7 +1202,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         if (!_uiState.value.isRunning || _uiState.value.playbackMode != PlaybackMode.RADIO) return
         switchMode(
             newMode = PlaybackMode.COMMERCIAL,
-            reason = "Direct naar Spotify (lopend reclameblok) — keert bij outro automatisch terug naar Radio 2",
+            reason = "Direct naar $musicLabel (lopend reclameblok) — keert bij outro automatisch terug naar Radio 2",
             eventType = "manual",
             fadeDelayMs = 0L,
             isMidBreakStart = true,
@@ -1004,7 +1228,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         }
     }
 
-    fun nextSpotifyTrack() {
+    fun nextMusicTrack() {
         val st = _uiState.value
         if (st.playbackMode == PlaybackMode.RADIO) return
         val cfg = st.settings
@@ -1017,7 +1241,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                     spotifyConnect.nextTrack(cfg.spotifyConnectDeviceId.ifBlank { null })
                 }
                 OutputMode.PHONE_BLUETOOTH -> {
-                    if (spotifyConnect.isLoggedIn()) {
+                    if (canUseSpotifyApi()) {
                         spotifyConnect.nextTrack(null)
                     } else {
                         phoneController.nextTrack()
@@ -1029,7 +1253,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         }
     }
 
-    fun previousSpotifyTrack() {
+    fun previousMusicTrack() {
         val st = _uiState.value
         if (st.playbackMode == PlaybackMode.RADIO) return
         val cfg = st.settings
@@ -1042,7 +1266,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                     spotifyConnect.previousTrack(cfg.spotifyConnectDeviceId.ifBlank { null })
                 }
                 OutputMode.PHONE_BLUETOOTH -> {
-                    if (spotifyConnect.isLoggedIn()) {
+                    if (canUseSpotifyApi()) {
                         spotifyConnect.previousTrack(null)
                     } else {
                         phoneController.previousTrack()
@@ -1055,19 +1279,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
     }
 
     private fun refreshActiveMusicNowPlaying() {
-        val st = _uiState.value
-        if (st.playbackMode == PlaybackMode.RADIO) return
-        if (st.settings.outputMode == OutputMode.SONOS && st.settings.sonosSpeakerIp.isNotBlank()) {
-            val sonosTrack = sonosController.getNowPlaying(st.settings.sonosSpeakerIp)
-            if (sonosTrack != null) {
-                _uiState.update { it.copy(musicNowPlaying = enrichWithTop2000(sonosTrack)) }
-            }
-        } else if (spotifyConnect.isLoggedIn()) {
-            val spTrack = spotifyConnect.getCurrentlyPlaying()
-            if (spTrack != null) {
-                _uiState.update { it.copy(musicNowPlaying = enrichWithTop2000(spTrack)) }
-            }
-        }
+        if (!pollLocalMusicSession()) pollRemoteMusicNowPlaying()
     }
 
     fun simulateIntro() {
@@ -1091,7 +1303,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
             if (act is SwitchAction.UpdateNewsStage) {
                 _uiState.update { it.copy(newsStage = act.stage) }
                 addLog("intro", "Test: 2e reclame-intro (na nieuws/verkeer) — wacht op 2e outro")
-                showToast("Test: 2e reclameblok — blijft op Spotify tot 2e outro")
+                showToast("Test: 2e reclameblok — blijft op $musicLabel tot 2e outro")
                 return
             }
         }
@@ -1101,7 +1313,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
             eventType = "intro",
             fadeDelayMs = 0L,
         )
-        showToast("Test Intro → schakelt over naar Spotify...")
+        showToast("Test Intro → schakelt over naar $musicLabel...")
     }
 
     fun simulateOutro() {
@@ -1392,41 +1604,51 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 OutputMode.CHROMECAST -> executeChromecastSwitch(newMode)
                 OutputMode.PHONE_BLUETOOTH -> {
                     if (newMode == PlaybackMode.RADIO) {
-                        cancelSpotifySleepCheck()
-                        if (spotifyConnect.isLoggedIn()) {
+                        cancelMusicSleepCheck()
+                        if (canUseSpotifyApi()) {
                             runCatching { spotifyConnect.pauseOnDevice(null) }
                         }
                         phoneController.switchBackToRadio(localServer.port, cfg.phoneRadioVolume, cfg.crossfadeSeconds)
                     } else {
-                        val playlistUri = NowPlayingFetcher.toSpotifyPlaylistUri(cfg.phoneSpotifyPlaylistUrl)
-                            ?: AppSettings.DEFAULT_PLAYLIST_URI
-                        val apiStarted = if (spotifyConnect.isLoggedIn()) {
-                            runCatching {
-                                val devices = spotifyConnect.listDevices()
-                                val phoneDev = devices.firstOrNull {
-                                    it.type.equals("Smartphone", ignoreCase = true)
-                                } ?: devices.firstOrNull { it.isActive }
-                                val detail = spotifyConnect.playOnDevice(
-                                    deviceId = phoneDev?.id,
-                                    playlistUri = playlistUri,
-                                    trackCount = 0,
-                                    resumeTrack = cfg.resumeTrackEachBreak,
-                                )
-                                addLog("info", "Spotify op telefoon gestart ($detail)")
-                                true
-                            }.getOrDefault(false)
-                        } else false
-
-                        if (apiStarted) {
-                            phoneController.fadeOutRadioOnly(cfg.crossfadeSeconds)
-                        } else {
-                            phoneController.switchToMusicApp(cfg.resumeTrackEachBreak, cfg.crossfadeSeconds)
-                        }
-                        val fadeWaitMs = (cfg.crossfadeSeconds * 1000f).toLong().coerceAtLeast(400L) + 1400L
-                        startSpotifySleepCheck(fadeWaitMs)
+                        startPhoneMusic(cfg)
                     }
                 }
             }
+        }
+    }
+
+    /** Fades Radio 2 out and starts the chosen music app on this phone. */
+    private fun startPhoneMusic(cfg: AppSettings, fadeSeconds: Float = cfg.crossfadeSeconds) {
+        val apiStarted = canUseSpotifyApi() && runCatching {
+            val playlistUri = NowPlayingFetcher.toSpotifyPlaylistUri(cfg.phoneSpotifyPlaylistUrl)
+                ?: AppSettings.DEFAULT_PLAYLIST_URI
+            val devices = spotifyConnect.listDevices()
+            val phoneDev = devices.firstOrNull {
+                it.type.equals("Smartphone", ignoreCase = true)
+            } ?: devices.firstOrNull { it.isActive }
+            val detail = spotifyConnect.playOnDevice(
+                deviceId = phoneDev?.id,
+                playlistUri = playlistUri,
+                trackCount = 0,
+                resumeTrack = cfg.resumeTrackEachBreak,
+            )
+            addLog("info", "Spotify op telefoon gestart ($detail)")
+        }.isSuccess
+
+        if (apiStarted) {
+            phoneController.fadeOutRadioOnly(fadeSeconds)
+        } else {
+            phoneController.switchToMusicApp(cfg.resumeTrackEachBreak, fadeSeconds)
+        }
+        startMusicSleepCheck((fadeSeconds * 1000f).toLong().coerceAtLeast(400L) + 1400L)
+    }
+
+    private fun pausePhoneMusic(cfg: AppSettings) {
+        cancelMusicSleepCheck()
+        // Resolve the old app now: by the time the command runs, the new service is already active.
+        phoneController.pausePackage(MusicApps.resolvePackage(appContext, cfg))
+        if (cfg.musicService == MusicService.SPOTIFY && spotifyConnect.isLoggedIn()) {
+            scope.launch { runCatching { spotifyConnect.pauseOnDevice(null) } }
         }
     }
 
@@ -1628,16 +1850,16 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 )
                 addLog("info", "Sonos (${cfg.sonosSpeakerName}) speelt Radio 2 ($label)")
             } else {
-                if (cfg.sonosFavoriteTitle.isBlank()) {
-                    throw IllegalStateException("Kies eerst een Sonos Favoriet (Spotify-lijst).")
+                if (cfg.activeSonosFavorite.isBlank()) {
+                    throw IllegalStateException("Kies eerst een Sonos Favoriet met je ${cfg.musicService.label}-lijst.")
                 }
                 val detail = sonosController.playFavorite(
                     speakerIp = cfg.sonosSpeakerIp,
-                    favoriteTitle = cfg.sonosFavoriteTitle,
+                    favoriteTitle = cfg.activeSonosFavorite,
                     resumeTrack = cfg.resumeTrackEachBreak,
                     fadeSeconds = cfg.crossfadeSeconds,
                 )
-                addLog("info", "Sonos (${cfg.sonosSpeakerName}) speelt '${cfg.sonosFavoriteTitle}' ($detail)")
+                addLog("info", "Sonos (${cfg.sonosSpeakerName}) speelt '${cfg.activeSonosFavorite}' ($detail)")
             }
         }
 

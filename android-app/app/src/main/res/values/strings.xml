@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Top 2000 Non-Stop</string>
+    <string name="share_target_label">Afspelen tijdens reclame</string>
+    <string name="media_access_label">Top 2000 Non-Stop: muziek-app bedienen</string>
 </resources>
