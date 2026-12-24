@@ -19,6 +19,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -28,6 +29,7 @@ import nl.top2000.radio2skipper.model.NewsStage
 import nl.top2000.radio2skipper.model.OutputMode
 import nl.top2000.radio2skipper.model.PlaybackMode
 import nl.top2000.radio2skipper.model.RadioUiState
+import nl.top2000.radio2skipper.model.StreamStatus
 import nl.top2000.radio2skipper.net.WifiNetworkBinder
 
 /**
@@ -40,6 +42,7 @@ class Radio2ForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var mediaSession: MediaSession? = null
+    private var observeJob: Job? = null
     private var remoteVolumeProvider: VolumeProvider? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -76,7 +79,8 @@ class Radio2ForegroundService : Service() {
 
         engine.startListening()
 
-        serviceScope.launch {
+        if (observeJob?.isActive == true) return START_STICKY
+        observeJob = serviceScope.launch {
             engine.uiState
                 .distinctUntilChangedBy {
                     listOf(
@@ -84,6 +88,11 @@ class Radio2ForegroundService : Service() {
                         it.newsStage,
                         it.isRunning,
                         it.settings.outputMode,
+                        it.settings.musicService,
+                        it.musicAppSleepingWarning,
+                        it.streamStatus,
+                        it.radioNowPlaying.title,
+                        it.musicNowPlaying.title,
                         it.sonosVolume,
                         it.chromecastVolume,
                         it.spotifyConnectVolume,
@@ -99,6 +108,12 @@ class Radio2ForegroundService : Service() {
                         syncRemoteVolumeSession(engine, st)
                         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                         nm.notify(NOTIF_ID, buildNotification(st))
+                        // Only alert when music never started; if it was paused later, the user did that.
+                        if (st.musicAppSleepingWarning && !st.musicAppPrimed) {
+                            nm.notify(ALERT_NOTIF_ID, buildSleepingAlert(st))
+                        } else {
+                            nm.cancel(ALERT_NOTIF_ID)
+                        }
                     }
                 }
         }
@@ -107,6 +122,7 @@ class Radio2ForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(ALERT_NOTIF_ID)
         releaseMediaSession()
         releaseLocks()
         serviceScope.cancel()
@@ -218,6 +234,38 @@ class Radio2ForegroundService : Service() {
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(channel)
+        nm.createNotificationChannel(
+            NotificationChannel(
+                ALERT_CHANNEL_ID,
+                "Muziek-app start niet",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Waarschuwt als je muziek-app tijdens een reclameblok stil blijft"
+                // A notification sound would come through the speaker in the middle of the break
+                setSound(null, null)
+            }
+        )
+    }
+
+    /** The in-app dialog is invisible when the screen is off or another app is open. */
+    private fun buildSleepingAlert(st: RadioUiState): Notification {
+        val label = st.settings.musicService.label
+        val wakeIntent = PendingIntent.getActivity(
+            this,
+            3,
+            Intent(this, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_WAKE_MUSIC)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setContentTitle("$label blijft stil")
+            .setContentText("Tik om je afspeellijst te starten")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(wakeIntent)
+            .build()
     }
 
     private fun buildNotification(st: RadioUiState): Notification {
@@ -247,21 +295,30 @@ class Radio2ForegroundService : Service() {
             OutputMode.PHONE_BLUETOOTH -> "Telefoon / Bluetooth"
         }
 
+        val musicLabel = st.settings.musicService.label
         val statusTitle = when (st.playbackMode) {
             PlaybackMode.RADIO -> "NPO Radio 2 Live • $targetName"
-            PlaybackMode.MANUAL_MUSIC -> "Eigen muziek (handmatig) • $targetName"
+            PlaybackMode.MANUAL_MUSIC -> "$musicLabel • $targetName"
             PlaybackMode.COMMERCIAL -> when (st.newsStage) {
-                NewsStage.NEWS_TRAFFIC -> "Nieuws & verkeer overslaan (1/2) • $targetName"
-                NewsStage.SECOND_BLOCK -> "Reclame blok 2 -> Spotify • $targetName"
-                NewsStage.NONE -> "Reclame -> Spotify • $targetName"
+                NewsStage.NEWS_TRAFFIC -> "Nieuws & verkeer overslaan • $targetName"
+                NewsStage.SECOND_BLOCK -> "Reclameblok 2 overslaan • $targetName"
+                NewsStage.NONE -> "Reclame overslaan • $targetName"
             }
         }
 
-        val toggleLabel = if (st.playbackMode == PlaybackMode.RADIO) "Naar Spotify" else "Naar Radio 2"
+        val toggleLabel = if (st.playbackMode == PlaybackMode.RADIO) "Naar $musicLabel" else "Naar Radio 2"
+
+        val track = if (st.playbackMode == PlaybackMode.RADIO) st.radioNowPlaying else st.musicNowPlaying
+        val statusText = when {
+            st.streamStatus == StreamStatus.RECONNECTING -> "Verbinding met Radio 2 herstellen..."
+            track.title.isNotBlank() -> listOf(track.artist, track.title).filter { it.isNotBlank() }.joinToString(" – ")
+            else -> "Reclame-herkenning actief"
+        }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(statusTitle)
-            .setContentText("Live reclame-herkenning actief op de achtergrond")
+            .setContentText(statusText)
+            .setOnlyAlertOnce(true)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -272,7 +329,9 @@ class Radio2ForegroundService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "radio2_skipper_bg"
+        private const val ALERT_CHANNEL_ID = "radio2_skipper_alert"
         private const val NOTIF_ID = 2000
+        private const val ALERT_NOTIF_ID = 2001
         const val ACTION_START = "nl.top2000.radio2skipper.START"
         const val ACTION_STOP = "nl.top2000.radio2skipper.STOP"
         const val ACTION_TOGGLE_MODE = "nl.top2000.radio2skipper.TOGGLE_MODE"

@@ -1,7 +1,7 @@
 <div align="center">
   <img src="app/static/logo.png" alt="Top 2000 Non-Stop Logo" width="120" />
   <h1>Top 2000 Non-Stop</h1>
-  <p><strong>Luister live naar NPO Radio 2 — en vervang elk reclameblok automatisch door jouw eigen Spotify-muziek.</strong></p>
+  <p><strong>Luister live naar NPO Radio 2 — en vervang elk reclameblok automatisch door jouw eigen Spotify- of YouTube Music-lijst.</strong></p>
   <p>
     <img alt="Android" src="https://img.shields.io/badge/Android-Kotlin%20%2B%20Compose-1DB954?style=flat-square" />
     <img alt="PC Web" src="https://img.shields.io/badge/PC%20Web-FastAPI%20%2B%20HTML5-E30613?style=flat-square" />
@@ -17,6 +17,8 @@
 Tijdens de Top 2000 op NPO Radio 2 wil je ongestoord genieten van muziek — niet van 10 minuten aan reclameblokken rond elk heel uur.
 
 **Top 2000 Non-Stop** analyseert de NPO Radio 2 livestream in realtime met lokale audio-herkenning (geen cloud, geen externe AI-sleutels nodig). Zodra het reclameblok begint, schakelt de speler met een vloeiende crossfade over naar een zelfgekozen Spotify-afspeellijst (standaard *Verdwenen uit de Top 2000 (2026)* op shuffle). Zodra de reclame weer voorbij is, keert hij automatisch terug naar NPO Radio 2.
+
+In de Android-app kies je zelf de muziekbron: **Spotify** of **YouTube Music** (ook aangepaste versies zoals Morphe). De PC-versie werkt alleen met Spotify.
 
 Beschikbaar als **volledig zelfstandige Android-app** én als **PC-webspeler / Windows `.exe`**.
 
@@ -87,7 +89,22 @@ De webinterface opent automatisch op `http://127.0.0.1:8000` (op Windows kun je 
 ### 2. Android-app installeren
 Download de nieuwste `.apk` (`Top2000-Non-Stop-v*.apk`) via de [Releases-pagina](https://github.com/bovaha/Top2000-Non-Stop/releases/latest) en installeer deze direct op je Android-telefoon.
 
-### 3. Spotify koppelen (eigen gratis Client ID)
+### 3. YouTube Music gebruiken (Android)
+
+| Output | Spotify | YouTube Music |
+|---|---|---|
+| Telefoon / Bluetooth | ✅ | ✅ |
+| Sonos | ✅ | ✅ via Sonos Favorieten (YouTube Music gekoppeld in de Sonos-app) |
+| Chromecast / WiFi-speaker | ✅ | ❌ YouTube Music heeft geen openbare API om dit aan te sturen |
+
+1. Kies **YouTube Music** in de instelhulp, of tik in de speler op **Tijdens reclame**.
+2. Geef **toegang tot meldingen** (aanbevolen). Android vereist dit om een andere muziek-app direct te bedienen. De app leest geen meldingen. Is de schakelaar grijs (Android 13+)? Ga naar App-info → ⋮ → **Beperkte instellingen toestaan**.
+3. Standaard staat een openbare lijst met de volledige Top 2000 van 2026 klaar. Voor een eigen lijst kies je in YouTube Music **Delen → Top 2000 Non-Stop**, of plak je de link.
+4. Tik op **Zet klaar**, zet shuffle aan en ga terug.
+
+De app herkent het officiële YouTube Music, Morphe en ReVanced vanzelf. Staan er meerdere versies op je telefoon, dan kies je zelf welke je gebruikt.
+
+### 4. Spotify koppelen (eigen gratis Client ID)
 Voor de **PC-browser**, **Chromecast** of **WiFi-speaker (Spotify Connect)** maak je in ~1 minuut een eigen gratis app aan op [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard):
 - Redirect URI voor PC-web: `http://127.0.0.1:8000/callback`
 - Redirect URI voor Android: `top2000nonstop://callback`
@@ -112,6 +129,7 @@ Voor de **PC-browser**, **Chromecast** of **WiFi-speaker (Spotify Connect)** maa
 │       ├── sonos/             # Native UPnP/SOAP Sonos-controller
 │       ├── cast/              # Native Google Cast (CASTV2) Chromecast-controller
 │       ├── dlna/              # Native DLNA / WiFi-speaker controller
+│       ├── playback/          # Radio-speler, media-sessies en app-detectie (Spotify / YouTube Music)
 │       ├── spotify/           # Spotify PKCE OAuth & Connect API controller
 │       ├── data/              # Offline Top 2000 (1999-2026) databases & HD albumhoezen
 │       └── ui/                # Ambient speler, Top 2000 2026 lijst, Instellingen & Setup

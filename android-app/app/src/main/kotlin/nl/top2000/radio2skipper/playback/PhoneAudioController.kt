@@ -19,7 +19,11 @@ import kotlin.math.PI
  * via ExoPlayer with smooth volume fading, and switches to/from the user's music app (Spotify, YouTube Music, etc.)
  * using standard Android media controls (works for unlimited users without Spotify Developer API limits).
  */
-class PhoneAudioController(private val context: Context) {
+class PhoneAudioController(
+    private val context: Context,
+    private val bridge: MusicSessionBridge,
+    private val getMusicPackage: () -> String?,
+) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -106,9 +110,24 @@ class PhoneAudioController(private val context: Context) {
         mainHandler.post { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
     }
 
+    /** One more attempt to get the music app going, used when it stays silent after a switch. */
+    fun retryPlay() {
+        mainHandler.post {
+            if (isRadioPlayerActive) return@post
+            sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            val pkg = getMusicPackage()
+            if (pkg !in MusicApps.SPOTIFY_PACKAGES) sendTargetedMusicAppKey(pkg, KeyEvent.KEYCODE_MEDIA_PLAY)
+        }
+    }
+
     /** Explicitly pause Spotify (or active external music app) without touching Radio 2. */
     fun pauseExternalMusic() {
         mainHandler.post { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE) }
+    }
+
+    /** Pauses one specific app, for example the previous one right after switching music service. */
+    fun pausePackage(pkg: String?) {
+        mainHandler.post { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE, pkg) }
     }
 
     /**
@@ -117,8 +136,14 @@ class PhoneAudioController(private val context: Context) {
      */
     fun isExternalMusicPlaying(): Boolean {
         if (isRadioPlayerActive) return false
+        // The app's own session is authoritative: isMusicActive is also true for games, videos, etc.
+        bridge.controllerFor(getMusicPackage())?.let { return MusicSessionBridge.isPlaying(it) }
         return runCatching { audioManager.isMusicActive }.getOrDefault(false)
     }
+
+    /** Only looks at the music app itself, so this also works while Radio 2 is playing. */
+    fun isMusicAppSessionPlaying(): Boolean =
+        bridge.controllerFor(getMusicPackage())?.let { MusicSessionBridge.isPlaying(it) } ?: false
 
     fun stopAll() {
         mainHandler.post {
@@ -180,20 +205,12 @@ class PhoneAudioController(private val context: Context) {
         mainHandler.post(step)
     }
 
-    private fun findSpotifyPackage(): String? {
-        for (pkg in listOf("com.spotify.music", "com.spotify.lite")) {
-            val found = runCatching { context.packageManager.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
-            if (found) return pkg
-        }
-        return null
-    }
-
     /**
-     * Sends an explicit ACTION_MEDIA_BUTTON directly to Spotify's package so Android wakes/controls
-     * Spotify instead of accidentally resuming YouTube, podcasts or WhatsApp voice messages.
+     * Sends an explicit ACTION_MEDIA_BUTTON directly to the music app's package so Android wakes/controls
+     * that app instead of accidentally resuming YouTube, podcasts or WhatsApp voice messages.
      */
-    private fun sendTargetedSpotifyKey(keyCode: Int): Boolean {
-        val pkg = findSpotifyPackage() ?: return false
+    private fun sendTargetedMusicAppKey(pkg: String?, keyCode: Int): Boolean {
+        if (pkg == null) return false
         val now = SystemClock.uptimeMillis()
         return runCatching {
             val down = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
@@ -216,14 +233,37 @@ class PhoneAudioController(private val context: Context) {
         audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
     }
 
-    private fun sendMediaKey(keyCode: Int) {
+    /** Sends the command through the app's own media session. Returns false when that is unavailable. */
+    private fun sendViaSession(pkg: String?, keyCode: Int): Boolean {
+        val controller = bridge.controllerFor(pkg) ?: return false
+        return runCatching {
+            val controls = controller.transportControls
+            when (keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY -> controls.play()
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> controls.pause()
+                KeyEvent.KEYCODE_MEDIA_NEXT -> controls.skipToNext()
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> controls.skipToPrevious()
+                else -> return false
+            }
+        }.isSuccess
+    }
+
+    private fun sendMediaKey(keyCode: Int, pkg: String? = getMusicPackage()) {
+        if (sendViaSession(pkg, keyCode)) return
+        // Only Spotify is known to accept targeted media buttons. For other apps a broadcast can vanish
+        // unnoticed (leaving music playing over Radio 2), so go through Android's own media key routing,
+        // which reaches the app that played last.
+        if (pkg !in MusicApps.SPOTIFY_PACKAGES) {
+            dispatchSystemMediaKey(keyCode)
+            return
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                val targeted = sendTargetedSpotifyKey(keyCode)
+                val targeted = sendTargetedMusicAppKey(pkg, keyCode)
                 if (!targeted) {
                     dispatchSystemMediaKey(keyCode)
                 } else {
-                    // Fallback to active system MediaSession if Spotify's broadcast receiver didn't start audio
+                    // Fallback to active system MediaSession if the app's broadcast receiver didn't start audio
                     mainHandler.postDelayed({
                         if (!isRadioPlayerActive && !audioManager.isMusicActive) {
                             dispatchSystemMediaKey(keyCode)
@@ -232,7 +272,7 @@ class PhoneAudioController(private val context: Context) {
                 }
             }
             KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                val targeted = sendTargetedSpotifyKey(keyCode)
+                val targeted = sendTargetedMusicAppKey(pkg, keyCode)
                 if (!targeted) {
                     dispatchSystemMediaKey(keyCode)
                 } else {
@@ -247,7 +287,7 @@ class PhoneAudioController(private val context: Context) {
             else -> {
                 if (audioManager.isMusicActive) {
                     dispatchSystemMediaKey(keyCode)
-                } else if (!sendTargetedSpotifyKey(keyCode)) {
+                } else if (!sendTargetedMusicAppKey(pkg, keyCode)) {
                     dispatchSystemMediaKey(keyCode)
                 }
             }
