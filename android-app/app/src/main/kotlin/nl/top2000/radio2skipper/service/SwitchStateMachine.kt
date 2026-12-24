@@ -162,14 +162,10 @@ class SwitchStateMachine {
             return SwitchAction.None
         }
 
-        // COMMERCIAL or MANUAL_MUSIC: watch for Block 2 intro, spot-pauses, or Outro
-        // Always record strong intro matches so the tail of an intro jingle 1s later
-        // can NEVER falsely trigger Outro 2/2 even if we are already in SECOND_BLOCK.
+        // COMMERCIAL or MANUAL_MUSIC: watch for Block 2 intro, spot-pauses, or Outro.
+        // Only update lastIntroHeardAtMs when actually transitioning into Block 2 (never mid-Block 2,
+        // because the front of a real Outro 2 can briefly score ~47% on intro 1s before Outro 2 peaks!).
         val isStrongIntro = input.introScore >= cfg.introThreshold && input.introScore > input.outroScore + 0.05f
-        if (isStrongIntro) {
-            lastIntroHeardAtMs = now
-        }
-
         val inNewsBlock2 = newsStage == NewsStage.NEWS_TRAFFIC && (now - lastOutroHeardAtMs) >= 15_000L
         val fallbackBlock2 = cfg.skipNewsAndTraffic && newsStage == NewsStage.NONE && sinceSwitchSec >= 150f && input.minuteOfHour in 2..12
         val intro2Qualifies = (inNewsBlock2 && input.introScore >= effectiveIntro && input.introScore > input.outroScore + 0.05f) ||
@@ -247,7 +243,12 @@ class SwitchStateMachine {
         isSimulation: Boolean,
     ): SwitchAction {
         val prefix = if (isSimulation) "Test-simulatie: " else ""
-        val inNewsWindow = if (isSimulation) true else isTopOfHourNewsWindow(minuteOfHour)
+        val elapsedSec = if (commercialStartedAtMs != null) {
+            max(0L, nowMs - (commercialStartedAtMs ?: nowMs)) / 1000f
+        } else {
+            max(0L, nowMs - lastSwitchAtMs) / 1000f
+        }
+        val inNewsWindow = if (isSimulation) true else isTopOfHourNewsWindow(minuteOfHour, elapsedSec)
 
         if (cfg.skipNewsAndTraffic && outrosHeardInBreak == 0 && inNewsWindow) {
             outrosHeardInBreak = 1
@@ -263,7 +264,7 @@ class SwitchStateMachine {
         }
 
         val reason = if (cfg.skipNewsAndTraffic && outrosHeardInBreak == 0 && !inNewsWindow) {
-            "Outro buiten nieuws-venster (:57-:02) herkend ($jingleName, ${(score * 100).toInt()}%) -> Radio 2"
+            "Outro buiten nieuws-venster (:57-:04) herkend ($jingleName, ${(score * 100).toInt()}%) -> Radio 2"
         } else {
             val label = if (cfg.skipNewsAndTraffic && outrosHeardInBreak >= 1) "Outro 2/2" else "Reclame-outro"
             "${prefix}$label herkend ($jingleName, ${(score * 100).toInt()}%) -> Radio 2"
@@ -315,7 +316,14 @@ class SwitchStateMachine {
     }
 
     companion object {
-        fun isTopOfHourNewsWindow(minute: Int): Boolean = minute >= 57 || minute <= 2
+        /**
+         * Top-of-hour news window:
+         * - :57..:02 always counts as top-of-hour news start.
+         * - :03..:04 also counts when a late Block 1 has been running < 5.5 min (e.g. 14:00:42 -> 14:04:22),
+         *   while a break already running >= 5.5 min at :04 is treated as Outro 2 -> return to Radio 2.
+         */
+        fun isTopOfHourNewsWindow(minute: Int, commercialElapsedSec: Float = 0f): Boolean =
+            minute >= 57 || minute <= 2 || (minute in 3..4 && commercialElapsedSec < 330f)
 
         fun isCommercialWindow(minute: Int): Boolean = minute >= 54 || minute <= 12
 

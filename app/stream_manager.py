@@ -807,10 +807,10 @@ class RadioStreamManager:
         return max(0.0, timeout_s - (now - base))
 
     @staticmethod
-    def _is_top_of_hour_news_window(dt: datetime | None = None) -> bool:
-        """True around the top of the hour (:57 through :02), when NPO Radio 2 news & traffic start."""
+    def _is_top_of_hour_news_window(dt: datetime | None = None, commercial_elapsed_s: float = 0.0) -> bool:
+        """True around top-of-hour news (:57..:02, or :03..:04 when a late Block 1 ran < 5.5 min)."""
         cur = dt or datetime.now()
-        return cur.minute >= 57 or cur.minute <= 2
+        return cur.minute >= 57 or cur.minute <= 2 or (3 <= cur.minute <= 4 and commercial_elapsed_s < 330.0)
 
     @staticmethod
     def _is_commercial_window(dt: datetime | None = None) -> bool:
@@ -856,7 +856,12 @@ class RadioStreamManager:
     ) -> None:
         skip_news = bool(self.config.get("skip_news_and_traffic", False))
         prefix = "Test-simulatie: " if is_simulation else ""
-        in_news_window = True if is_simulation else self._is_top_of_hour_news_window(current_dt)
+        elapsed_s = (
+            max(0.0, now - self._commercial_started_at)
+            if self._commercial_started_at is not None
+            else max(0.0, now - self._last_switch_at)
+        )
+        in_news_window = True if is_simulation else self._is_top_of_hour_news_window(current_dt, elapsed_s)
 
         if skip_news and self._outros_heard_in_break == 0 and in_news_window:
             self._outros_heard_in_break = 1
@@ -1031,8 +1036,6 @@ class RadioStreamManager:
             cur_min = (dt_override or datetime.now()).minute
             base_intro = float(self.config.get("intro_threshold", 0.45))
             is_strong_intro = intro_score >= base_intro and intro_score > outro_score + 0.05
-            if is_strong_intro:
-                self._last_intro_heard_at = now
 
             in_news_block2 = self._news_stage == "news_traffic" and (now - self._last_outro_heard_at) >= 15.0
             fallback_block2 = skip_news and self._news_stage == "" and since_switch >= 150.0 and 2 <= cur_min <= 12
