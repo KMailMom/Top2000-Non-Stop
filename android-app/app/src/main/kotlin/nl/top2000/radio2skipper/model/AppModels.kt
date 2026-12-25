@@ -220,6 +220,8 @@ data class ScorePoint(
 
 data class RadioUiState(
     val isRunning: Boolean = false,
+    /** Paused by the user: nothing plays, but the lock screen player stays available to resume. */
+    val isPaused: Boolean = false,
     val playbackMode: PlaybackMode = PlaybackMode.RADIO,
     val newsStage: NewsStage = NewsStage.NONE,
     val streamStatus: StreamStatus = StreamStatus.STOPPED,
@@ -258,6 +260,7 @@ data class RadioUiState(
     /** True when Android allows us to read/control other apps' media sessions (notification access). */
     val mediaAccessGranted: Boolean = false,
     val ytmApps: List<MusicAppInfo> = emptyList(),
+    val spotifyInstalled: Boolean = true,
     val playlistLink: PlaylistLinkFeedback = PlaylistLinkFeedback(),
     val musicAppSleepingWarning: Boolean = false,
     val musicAppPrimed: Boolean = false,

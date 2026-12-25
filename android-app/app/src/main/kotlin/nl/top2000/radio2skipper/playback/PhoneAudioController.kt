@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import kotlin.math.cos
 import kotlin.math.PI
@@ -23,6 +24,8 @@ class PhoneAudioController(
     private val context: Context,
     private val bridge: MusicSessionBridge,
     private val getMusicPackage: () -> String?,
+    /** Asks our own media session to step aside, see [dispatchSystemMediaKey]. */
+    private val onBeforeSystemPlayKey: () -> Unit,
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -33,6 +36,7 @@ class PhoneAudioController(
     private var targetRadioVol = 0.9f
     private var currentRadioVol = 0f
     private var fadeRunnable: Runnable? = null
+    @Volatile private var lastSystemKeyAtMs = 0L
 
     fun startRadio(localPort: Int, volume: Float, fadeSeconds: Float = 1.0f) {
         targetRadioVol = volume.coerceIn(0f, 1f)
@@ -46,16 +50,6 @@ class PhoneAudioController(
             p.play()
             isRadioPlayerActive = true
             animateRadioVolume(0f, targetRadioVol, (fadeSeconds * 1000).toLong())
-        }
-    }
-
-    fun fadeOutRadioOnly(fadeSeconds: Float) {
-        mainHandler.post {
-            val fadeMs = (fadeSeconds * 1000).toLong().coerceAtLeast(300L)
-            animateRadioVolume(currentRadioVol, 0f, fadeMs) {
-                player?.pause()
-                isRadioPlayerActive = false
-            }
         }
     }
 
@@ -166,6 +160,17 @@ class PhoneAudioController(
             .build()
         return ExoPlayer.Builder(context)
             .setAudioAttributes(attrs, /* handleAudioFocus = */ false)
+            // The local server hands over a few seconds at once, so there is no need to wait for 2.5s
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                        DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                        /* bufferForPlaybackMs = */ 1_000,
+                        /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+                    )
+                    .build()
+            )
             .build()
             .also { player = it }
     }
@@ -227,8 +232,25 @@ class PhoneAudioController(
         }.getOrDefault(false)
     }
 
+    /**
+     * Android routes these keys to the app that played audio last. While Radio 2 plays that is this app,
+     * so a play key would come straight back to our own media session instead of starting the music app.
+     */
     private fun dispatchSystemMediaKey(keyCode: Int) {
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY) {
+            onBeforeSystemPlayKey()
+            mainHandler.postDelayed({ sendSystemMediaKey(keyCode) }, 150L)
+        } else {
+            sendSystemMediaKey(keyCode)
+        }
+    }
+
+    /** True when a media key that reaches our session was most likely sent by this class itself. */
+    fun sentSystemKeyRecently(): Boolean = SystemClock.uptimeMillis() - lastSystemKeyAtMs < 500L
+
+    private fun sendSystemMediaKey(keyCode: Int) {
         val now = SystemClock.uptimeMillis()
+        lastSystemKeyAtMs = now
         audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
         audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
     }

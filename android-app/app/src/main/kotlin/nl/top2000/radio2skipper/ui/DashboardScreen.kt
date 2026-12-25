@@ -561,7 +561,7 @@ internal fun PlayerHomeScreen(
                         .background(Color.White)
                         .clickable {
                             if (uiState.isRunning) {
-                                Radio2ForegroundService.stop(context)
+                                Radio2ForegroundService.pause(context)
                             } else if (
                                 uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH &&
                                 !uiState.musicAppPrimed &&
@@ -576,7 +576,7 @@ internal fun PlayerHomeScreen(
                 ) {
                     Icon(
                         imageVector = if (uiState.isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (uiState.isRunning) "Stop" else "Start Radio 2",
+                        contentDescription = if (uiState.isRunning) "Pauzeer" else "Speel af",
                         tint = Color(0xFF0C1319),
                         modifier = Modifier.size(36.dp),
                     )

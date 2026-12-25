@@ -7,10 +7,12 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.util.Log
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +76,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
     private val localServer = LocalStreamServer(
         buffer = mp3Buffer,
         getDelaySeconds = { _uiState.value.settings.delaySeconds },
+        getPrerollMs = { isLocalPlayer -> if (isLocalPlayer) PHONE_PREROLL_MS else speakerPrerollMs },
     )
     private val sonosController = SonosController(appContext)
     private val musicBridge = MusicSessionBridge(appContext)
@@ -81,6 +84,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         context = appContext,
         bridge = musicBridge,
         getMusicPackage = { MusicApps.resolvePackage(appContext, _uiState.value.settings) },
+        onBeforeSystemPlayKey = { onYieldMediaSession?.invoke() },
     )
     private val dlnaController = DlnaController(appContext)
     private val chromecastController = ChromecastController(appContext)
@@ -128,6 +132,16 @@ class Radio2Engine private constructor(private val appContext: Context) {
     @Volatile private var awaitingMusicWakeReturn: Boolean = false
     @Volatile private var startRadioAfterMusicWake: Boolean = false
     @Volatile private var spotifyBroadcastSeenDuringWake: Boolean = false
+
+    /** Set by the service: releases our media session for a moment so a play key reaches the music app. */
+    @Volatile var onYieldMediaSession: (() -> Unit)? = null
+
+    /** WiFi speakers get a head start only when listening begins; after a break it would replay the ad. */
+    @Volatile private var speakerPrerollMs: Long = PHONE_PREROLL_MS
+
+    // What was playing when the user paused, so resuming continues with the same source
+    @Volatile private var pausedMode: PlaybackMode = PlaybackMode.RADIO
+    @Volatile private var pausedAtMs: Long = 0L
 
     /** Set by the activity; now-playing polling is pointless while nobody is watching or listening. */
     @Volatile private var uiVisible: Boolean = false
@@ -315,7 +329,8 @@ class Radio2Engine private constructor(private val appContext: Context) {
         scope.launch {
             val apps = MusicApps.findYouTubeMusicApps(appContext)
             val access = musicBridge.hasAccess()
-            _uiState.update { it.copy(ytmApps = apps, mediaAccessGranted = access) }
+            val spotify = MusicApps.isSpotifyInstalled(appContext)
+            _uiState.update { it.copy(ytmApps = apps, spotifyInstalled = spotify, mediaAccessGranted = access) }
         }
     }
 
@@ -934,7 +949,13 @@ class Radio2Engine private constructor(private val appContext: Context) {
     }
 
     fun startListening() {
-        if (_uiState.value.isRunning) return
+        val before = _uiState.value
+        if (before.isRunning) return
+        // A long pause in a commercial break most likely outlasted the break itself
+        val resumeMode = pausedMode.takeIf {
+            before.isPaused && (it == PlaybackMode.MANUAL_MUSIC ||
+                (it == PlaybackMode.COMMERCIAL && System.currentTimeMillis() - pausedAtMs < RESUME_BREAK_MS))
+        }
         val cal = Calendar.getInstance()
         val suggestCommercial = SwitchStateMachine.shouldSuggestCommercialSwitch(
             hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
@@ -944,6 +965,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         _uiState.update {
             it.copy(
                 isRunning = true,
+                isPaused = false,
                 playbackMode = PlaybackMode.RADIO,
                 newsStage = NewsStage.NONE,
                 streamStatus = StreamStatus.CONNECTING,
@@ -952,6 +974,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
             )
         }
         stateMachine.reset()
+        speakerPrerollMs = PHONE_PREROLL_MS
         if (suggestCommercial) {
             scope.launch {
                 delay(45_000L)
@@ -962,28 +985,51 @@ class Radio2Engine private constructor(private val appContext: Context) {
         localServer.start()
         startIngestAndTelemetry()
 
-        // Start playback once ~1.5s of buffer is ready (or immediately for direct Sonos stream)
-        scope.launch {
+        if (resumeMode != null) {
+            switchMode(
+                newMode = resumeMode,
+                reason = "Verder met $musicLabel na pauze",
+                eventType = "manual",
+                fadeDelayMs = 0L,
+                isMidBreakStart = true,
+                countBlock = false,
+            )
+            return
+        }
+
+        // Start playback as soon as the connect burst is in
+        switchJob?.cancel()
+        switchJob = scope.launch {
             val cfg = _uiState.value.settings
-            val waitUntil = System.currentTimeMillis() + 3500L
-            while (mp3Buffer.bufferedSeconds() < 1.2f && System.currentTimeMillis() < waitUntil && _uiState.value.isRunning) {
-                delay(150)
-            }
-            if (!_uiState.value.isRunning) return@launch
+            val waitUntil = System.currentTimeMillis() + 5000L
+            while (!mp3Buffer.isReady() && System.currentTimeMillis() < waitUntil) delay(50)
 
             when (cfg.outputMode) {
                 OutputMode.SONOS -> executeSonosSwitch(PlaybackMode.RADIO)
                 OutputMode.DLNA_SPOTIFY_CONNECT -> executeDlnaSpotifySwitch(PlaybackMode.RADIO)
                 OutputMode.CHROMECAST -> executeChromecastSwitch(PlaybackMode.RADIO)
                 OutputMode.PHONE_BLUETOOTH -> {
-                    phoneController.startRadio(localServer.port, cfg.phoneRadioVolume, 1.0f)
+                    phoneController.startRadio(localServer.port, cfg.phoneRadioVolume, 0.5f)
                     addLog("info", "NPO Radio 2 gestart op telefoon / Bluetooth")
                 }
             }
         }
     }
 
-    fun stopListening() {
+    /** Stops the sound but remembers the source, so the lock screen player can resume it. */
+    fun pauseListening() {
+        val st = _uiState.value
+        if (!st.isRunning) return
+        pausedMode = st.playbackMode
+        pausedAtMs = System.currentTimeMillis()
+        stopListening(keepPaused = true)
+    }
+
+    /** True for media keys this app sent itself to control the music app. */
+    fun isOwnMediaKey(): Boolean = phoneController.sentSystemKeyRecently()
+
+    /** Returns the job that silences an external speaker, or null when there is nothing to wait for. */
+    fun stopListening(keepPaused: Boolean = false): Job? {
         switchJob?.cancel()
         ingestJob?.cancel()
         telemetryJob?.cancel()
@@ -993,11 +1039,13 @@ class Radio2Engine private constructor(private val appContext: Context) {
         telemetryJob = null
 
         val cfg = _uiState.value.settings
-        if (_uiState.value.isRunning) {
-            when (cfg.outputMode) {
+        val wasRunning = _uiState.value.isRunning
+        var speakerJob: Job? = null
+        if (wasRunning) {
+            speakerJob = when (cfg.outputMode) {
                 OutputMode.SONOS -> if (cfg.sonosSpeakerIp.isNotBlank()) {
                     scope.launch { runCatching { sonosController.pause(cfg.sonosSpeakerIp) } }
-                }
+                } else null
                 OutputMode.DLNA_SPOTIFY_CONNECT -> scope.launch {
                     currentDlnaDevice()?.let { dlnaController.stop(it) }
                     if (cfg.spotifyConnectDeviceId.isNotBlank() && spotifyConnect.isLoggedIn()) {
@@ -1010,7 +1058,10 @@ class Radio2Engine private constructor(private val appContext: Context) {
                         runCatching { spotifyConnect.pauseOnDevice(cfg.spotifyConnectDeviceId) }
                     }
                 }
-                OutputMode.PHONE_BLUETOOTH -> phoneController.stopAll()
+                OutputMode.PHONE_BLUETOOTH -> {
+                    phoneController.stopAll()
+                    null
+                }
             }
         }
 
@@ -1022,6 +1073,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         _uiState.update {
             it.copy(
                 isRunning = false,
+                isPaused = keepPaused,
                 playbackMode = PlaybackMode.RADIO,
                 newsStage = NewsStage.NONE,
                 streamStatus = StreamStatus.STOPPED,
@@ -1031,7 +1083,8 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 showCommercialStartSuggestion = false,
             )
         }
-        addLog("info", "Luisteren gestopt")
+        if (wasRunning) addLog("info", if (keepPaused) "Gepauzeerd" else "Luisteren gestopt")
+        return speakerJob
     }
 
     fun dismissMusicAppSleepingWarning() {
@@ -1240,13 +1293,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 OutputMode.DLNA_SPOTIFY_CONNECT, OutputMode.CHROMECAST -> if (spotifyConnect.isLoggedIn()) {
                     spotifyConnect.nextTrack(cfg.spotifyConnectDeviceId.ifBlank { null })
                 }
-                OutputMode.PHONE_BLUETOOTH -> {
-                    if (canUseSpotifyApi()) {
-                        spotifyConnect.nextTrack(null)
-                    } else {
-                        phoneController.nextTrack()
-                    }
-                }
+                OutputMode.PHONE_BLUETOOTH -> phoneController.nextTrack()
             }
             delay(750L)
             refreshActiveMusicNowPlaying()
@@ -1265,13 +1312,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 OutputMode.DLNA_SPOTIFY_CONNECT, OutputMode.CHROMECAST -> if (spotifyConnect.isLoggedIn()) {
                     spotifyConnect.previousTrack(cfg.spotifyConnectDeviceId.ifBlank { null })
                 }
-                OutputMode.PHONE_BLUETOOTH -> {
-                    if (canUseSpotifyApi()) {
-                        spotifyConnect.previousTrack(null)
-                    } else {
-                        phoneController.previousTrack()
-                    }
-                }
+                OutputMode.PHONE_BLUETOOTH -> phoneController.previousTrack()
             }
             delay(750L)
             refreshActiveMusicNowPlaying()
@@ -1345,10 +1386,10 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 _uiState.update { it.copy(streamStatus = StreamStatus.CONNECTING, streamError = "") }
                 detector.resetStreamState()
 
-                val pcmDecoder = LiveMp3PcmDecoder { pcm8k ->
-                    val res = detector.processPcm(pcm8k)
-                    onDetectionResult(res)
-                }
+                // Decoding runs separately: a slow phone would otherwise delay the audio itself,
+                // most noticeably while the connect burst comes in.
+                val toDecode = Channel<ByteArray>(Channel.UNLIMITED)
+                val decodeJob = launch { decodeAndDetect(toDecode) }
 
                 var conn: HttpURLConnection? = null
                 try {
@@ -1357,11 +1398,16 @@ class Radio2Engine private constructor(private val appContext: Context) {
                         readTimeout = 15000
                         instanceFollowRedirects = true
                         setRequestProperty("User-Agent", "Radio2SkipperAndroid/1.0")
+                        // Ask Icecast for just enough history to start at once (it sends 22s by default)
+                        val historyMs = (_uiState.value.settings.delaySeconds * 1000f).toLong() + PHONE_PREROLL_MS + 1_500L
+                        setRequestProperty("Initial-Burst", (historyMs * DelayedMp3Buffer.DEFAULT_BITRATE_KBPS / 8).toString())
                     }
                     val code = conn.responseCode
                     if (code !in 200..299) throw IllegalStateException("HTTP $code")
 
-                    pcmDecoder.start()
+                    val bitrate = conn.getHeaderField("icy-br")?.substringBefore(',')?.trim()?.toIntOrNull()
+                    if (!isActive) break
+                    mp3Buffer.beginSegment(bitrate?.takeIf { it > 0 } ?: DelayedMp3Buffer.DEFAULT_BITRATE_KBPS)
                     _uiState.update { it.copy(streamStatus = StreamStatus.LIVE, streamError = "") }
                     backoffMs = 1000L
                     addLog("info", "Verbonden met NPO Radio 2 live stream")
@@ -1371,10 +1417,11 @@ class Radio2Engine private constructor(private val appContext: Context) {
                         while (isActive && _uiState.value.isRunning) {
                             val n = input.read(buf)
                             if (n < 0) break
-                            if (n > 0) {
+                            // The read can outlive a pause; never mix old audio into a new session
+                            if (n > 0 && isActive) {
                                 val slice = buf.copyOf(n)
                                 mp3Buffer.push(slice)
-                                pcmDecoder.feedMp3Bytes(slice, n)
+                                toDecode.trySend(slice)
                             }
                         }
                     }
@@ -1389,9 +1436,11 @@ class Radio2Engine private constructor(private val appContext: Context) {
                         addLog("error", "Stream onderbroken, herverbinden... (${e.message})")
                     }
                 } finally {
-                    pcmDecoder.stop()
+                    toDecode.cancel()
+                    decodeJob.cancel()
                     runCatching { conn?.disconnect() }
                 }
+                decodeJob.join()
 
                 if (isActive && _uiState.value.isRunning) {
                     delay(backoffMs)
@@ -1434,6 +1483,20 @@ class Radio2Engine private constructor(private val appContext: Context) {
         }
     }
 
+    private suspend fun decodeAndDetect(input: Channel<ByteArray>) {
+        val decoder = LiveMp3PcmDecoder { pcm8k -> onDetectionResult(detector.processPcm(pcm8k)) }
+        try {
+            decoder.start()
+            for (bytes in input) decoder.feedMp3Bytes(bytes)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            addLog("error", "Reclame-herkenning gestopt: ${e.message}")
+        } finally {
+            decoder.stop()
+        }
+    }
+
     private fun updateSpotPauseTracker(nowMs: Long, silenceMs: Int): Int {
         if (pauseSecStartMs == 0L) pauseSecStartMs = nowMs
         pauseSecSilMs += max(0, silenceMs)
@@ -1465,6 +1528,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         )
 
     private fun onDetectionResult(res: DetectionResult) {
+        if (!_uiState.value.isRunning) return
         val now = System.currentTimeMillis()
         lastIntroScore = res.introScore
         lastIntroName = res.introName
@@ -1556,6 +1620,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         eventType: String,
         fadeDelayMs: Long,
         isMidBreakStart: Boolean = false,
+        countBlock: Boolean = true,
     ) {
         val now = System.currentTimeMillis()
         val previousMode = _uiState.value.playbackMode
@@ -1577,7 +1642,8 @@ class Radio2Engine private constructor(private val appContext: Context) {
             }
         }
 
-        if (newMode == PlaybackMode.COMMERCIAL) {
+        speakerPrerollMs = SPEAKER_RETURN_PREROLL_MS
+        if (newMode == PlaybackMode.COMMERCIAL && countBlock) {
             blocksSkipped += 1
             updateSettings { it.copy(savedBlocksSkipped = blocksSkipped) }
         }
@@ -1605,9 +1671,9 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 OutputMode.PHONE_BLUETOOTH -> {
                     if (newMode == PlaybackMode.RADIO) {
                         cancelMusicSleepCheck()
-                        if (canUseSpotifyApi()) {
-                            runCatching { spotifyConnect.pauseOnDevice(null) }
-                        }
+                        // Playback starts PHONE_PREROLL_MS back in the stream. After an outro, wait that long
+                        // so the music covers the last commercial.
+                        if (eventType == "outro" && fadeDelayMs > 0L) delay(PHONE_PREROLL_MS - 500L)
                         phoneController.switchBackToRadio(localServer.port, cfg.phoneRadioVolume, cfg.crossfadeSeconds)
                     } else {
                         startPhoneMusic(cfg)
@@ -1619,27 +1685,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
 
     /** Fades Radio 2 out and starts the chosen music app on this phone. */
     private fun startPhoneMusic(cfg: AppSettings, fadeSeconds: Float = cfg.crossfadeSeconds) {
-        val apiStarted = canUseSpotifyApi() && runCatching {
-            val playlistUri = NowPlayingFetcher.toSpotifyPlaylistUri(cfg.phoneSpotifyPlaylistUrl)
-                ?: AppSettings.DEFAULT_PLAYLIST_URI
-            val devices = spotifyConnect.listDevices()
-            val phoneDev = devices.firstOrNull {
-                it.type.equals("Smartphone", ignoreCase = true)
-            } ?: devices.firstOrNull { it.isActive }
-            val detail = spotifyConnect.playOnDevice(
-                deviceId = phoneDev?.id,
-                playlistUri = playlistUri,
-                trackCount = 0,
-                resumeTrack = cfg.resumeTrackEachBreak,
-            )
-            addLog("info", "Spotify op telefoon gestart ($detail)")
-        }.isSuccess
-
-        if (apiStarted) {
-            phoneController.fadeOutRadioOnly(fadeSeconds)
-        } else {
-            phoneController.switchToMusicApp(cfg.resumeTrackEachBreak, fadeSeconds)
-        }
+        phoneController.switchToMusicApp(cfg.resumeTrackEachBreak, fadeSeconds)
         startMusicSleepCheck((fadeSeconds * 1000f).toLong().coerceAtLeast(400L) + 1400L)
     }
 
@@ -1647,9 +1693,6 @@ class Radio2Engine private constructor(private val appContext: Context) {
         cancelMusicSleepCheck()
         // Resolve the old app now: by the time the command runs, the new service is already active.
         phoneController.pausePackage(MusicApps.resolvePackage(appContext, cfg))
-        if (cfg.musicService == MusicService.SPOTIFY && spotifyConnect.isLoggedIn()) {
-            scope.launch { runCatching { spotifyConnect.pauseOnDevice(null) } }
-        }
     }
 
     private fun currentChromecastDevice(): ChromecastDeviceInfo? {
@@ -1920,6 +1963,11 @@ class Radio2Engine private constructor(private val appContext: Context) {
 
     companion object {
         private const val TAG = "Radio2Engine"
+
+        /** Audio that a new player receives at once. More than ExoPlayer needs to start and stay smooth. */
+        private const val PHONE_PREROLL_MS = 2_800L
+        private const val SPEAKER_RETURN_PREROLL_MS = 500L
+        private const val RESUME_BREAK_MS = 4 * 60_000L
 
         @Volatile private var instance: Radio2Engine? = null
 
