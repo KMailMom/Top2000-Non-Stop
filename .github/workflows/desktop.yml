@@ -1,0 +1,80 @@
+name: Windows- en Mac-versie
+
+# Bouwt en test de Windows- en Mac-versie. Na een geslaagde test op alle systemen
+# komen de bestanden bij de release die in RELEASE_TAG staat.
+on:
+  push:
+    branches: [claude/fervent-bell-dvrcdl]
+    paths: [app/**, jingles/**, launcher.py, requirements.txt, packaging/**, .github/workflows/desktop.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: v1.9.0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, file: Top2000-Non-Stop.exe }
+          - { os: macos-latest, file: Top2000-Non-Stop-Mac-Apple-Silicon.zip }
+          - { os: macos-15-intel, file: Top2000-Non-Stop-Mac-Intel.zip }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt pyinstaller
+      - run: python -m unittest discover -s tests
+      - name: Bouwen
+        run: |
+          python -m PyInstaller --noconfirm --onefile --console --name Top2000-Non-Stop \
+            --icon app/static/app_icon.ico \
+            --add-data "app/static:app/static" --add-data "app/data:app/data" --add-data "jingles:jingles" \
+            --collect-all av --collect-data certifi \
+            --hidden-import uvicorn.logging --hidden-import uvicorn.loops.auto \
+            --hidden-import uvicorn.protocols.http.auto --hidden-import uvicorn.protocols.websockets.auto \
+            --hidden-import uvicorn.lifespan.on \
+            --exclude-module scipy --exclude-module PIL --exclude-module tkinter --exclude-module matplotlib \
+            launcher.py
+      - name: Inpakken (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir Top2000-Non-Stop
+          cp dist/Top2000-Non-Stop "packaging/LEES MIJ (Mac).txt" Top2000-Non-Stop/
+          ditto -c -k --keepParent Top2000-Non-Stop "dist/${{ matrix.file }}"
+          # Test hieronder precies wat de gebruiker uitpakt
+          mkdir uitgepakt && ditto -x -k "dist/${{ matrix.file }}" uitgepakt
+      - name: Gebouwd programma testen
+        run: python packaging/smoke_test.py "${{ runner.os == 'macOS' && 'uitgepakt/Top2000-Non-Stop/Top2000-Non-Stop' || 'dist/Top2000-Non-Stop.exe' }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: dist/${{ matrix.file }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Bij de release zetten
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$RELEASE_TAG" files/* --clobber

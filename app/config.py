@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import sys
 from pathlib import Path
 from typing import Any
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-APP_VERSION = "1.7.0"
-GITHUB_RELEASES_API = "https://api.github.com/repos/bovaha/Top2000-Non-Stop/releases/latest"
+APP_VERSION = "1.9.0"
+GITHUB_RELEASES_API = "https://api.github.com/repos/KMailMom/Top2000-Non-Stop/releases/latest"
 if IS_FROZEN:
     BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
     BASE_DIR = Path(os.environ.get("LOCALAPPDATA") or str(Path.home())) / "Top2000NonStop"
@@ -59,6 +60,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "chromecast_spotify_device_id": "",
     "chromecast_spotify_device_name": "",
 }
+
+
+def find_lan_ip() -> str:
+    """IP-adres van deze computer op het thuisnetwerk, of leeg als dat er niet is."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # UDP: kiest alleen de netwerkroute, verstuurt niets
+            ip = s.getsockname()[0]
+    except OSError:
+        return ""
+    return "" if ip.startswith(("127.", "0.")) else ip
 
 
 def load_config() -> dict[str, Any]:

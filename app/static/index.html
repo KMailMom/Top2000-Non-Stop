@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Top 2000 Non-Stop — NPO Radio 2</title>
   <link rel="icon" type="image/png" href="/static/logo.png?v=10" />
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
 </head>
 <body class="mode-radio">
   <div id="ambientBackdrop" class="ambient-backdrop"></div>
@@ -316,6 +316,14 @@
               <div class="settings-row-text">
                 <div class="settings-row-title">Logboek &amp; statistieken</div>
                 <div id="sumLogbookLabel" class="settings-row-sub">0 blokken • 0m reclame overgeslagen</div>
+              </div>
+              <span class="settings-chevron">›</span>
+            </button>
+            <div class="settings-divider"></div>
+            <button id="btnReopenGuide" class="settings-nav-row" type="button">
+              <div class="settings-row-text">
+                <div class="settings-row-title">Uitleg: zo werkt het</div>
+                <div class="settings-row-sub">Starten, luisteren, bedienen en stoppen</div>
               </div>
               <span class="settings-chevron">›</span>
             </button>
@@ -807,6 +815,26 @@
     </div>
   </div>
 
+  <!-- UITLEG BIJ HET OPSTARTEN -->
+  <div id="guideOverlay" class="subscreen-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+    <div class="setup-column guide-column">
+      <img src="/static/logo.png?v=9" alt="" class="setup-hero-logo guide-logo" />
+      <h2 id="guideTitle" class="setup-title">Zo werkt Top 2000 Non-Stop</h2>
+      <p class="setup-sub">Je luistert naar Radio 2. Begint de reclame, dan hoor je je eigen muziek. Daarna gaat de radio vanzelf verder.</p>
+      <ol class="guide-steps">
+        <li><strong>Kies waar je luistert</strong>Deze computer, Sonos of Chromecast. De instelhulp vraagt dit de eerste keer.</li>
+        <li><strong>Stel je muziek in</strong>Voor deze computer en Chromecast koppel je één keer Spotify Premium. Bij Sonos kies je een Sonos Favoriet en hoef je niet in te loggen.</li>
+        <li><strong>Klik op Play</strong>De app schakelt vanzelf over bij reclame. Gaat dat een keer mis, wissel dan zelf tussen Radio 2 en Spotify in de speler.</li>
+        <li><strong>Bedienen via je browser</strong>Tabblad gesloten? Ga dan op deze computer naar <span class="guide-url">http://127.0.0.1:8000</span><span id="guideLan" class="hidden">Gebruik je Sonos? Dan kun je ook bedienen vanaf je telefoon, op dezelfde wifi: <span id="guideLanUrl" class="guide-url"></span></span></li>
+        <li><strong>Laat het programma aan staan</strong>Laat het tekstvenster open dat samen met de app startte (op een Mac heet dat Terminal). Zorg dat je computer niet in slaapstand gaat.</li>
+        <li><strong>Stoppen</strong>Sluit dat tekstvenster. Alleen dit browsertabblad sluiten is niet genoeg.</li>
+      </ol>
+      <label class="guide-hide"><input id="guideChkHide" type="checkbox" /> Niet meer tonen bij het opstarten</label>
+      <p class="setup-sub guide-note">Je vindt deze uitleg terug onder Instellingen.</p>
+      <button id="btnGuideClose" class="setup-next-btn guide-close" type="button">Begrepen</button>
+    </div>
+  </div>
+
   <!-- CLEAR ACTION MODAL WHEN SPOTIFY ISN'T READY ON PLAY -->
   <div id="spotifyModalBackdrop" class="action-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="spotifyModalTitle">
     <div class="action-modal">
@@ -824,6 +852,6 @@
   <audio id="radioAudio" preload="none"></audio>
 
   <script src="https://sdk.scdn.co/spotify-player.js"></script>
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

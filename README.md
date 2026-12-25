@@ -78,11 +78,18 @@ Mocht een *outro-jingle* door een uitzondering gemist worden (bijvoorbeeld doord
 
 ### 1. PC-versie starten
 
-**Optie A — Direct starten op Windows (`.exe`, aanbevolen)**
-1. Download `Top2000-Non-Stop.exe` via de [Releases-pagina](https://github.com/bovaha/Top2000-Non-Stop/releases/latest).
-2. Dubbelklik op `Top2000-Non-Stop.exe` — Python installeren is niet nodig. De webinterface opent automatisch op `http://127.0.0.1:8000`.
+**Optie A: Windows (`.exe`)**
+1. Download `Top2000-Non-Stop.exe` via de [Releases-pagina](https://github.com/KMailMom/Top2000-Non-Stop/releases/latest).
+2. Dubbelklik op het bestand. Meldt Windows dat het je pc heeft beschermd? Klik op **Meer informatie → Toch uitvoeren**.
 
-**Optie B — Starten vanuit Python (Windows / macOS / Linux)**
+**Optie B: Mac (macOS 14 of nieuwer)**
+1. Download via dezelfde pagina `Top2000-Non-Stop-Mac-Apple-Silicon.zip` (M1 of nieuwer) of `Top2000-Non-Stop-Mac-Intel.zip`.
+2. Pak het bestand uit en dubbelklik op `Top2000-Non-Stop`. Je Mac houdt de app de eerste keer tegen.
+3. Ga naar **Systeeminstellingen → Privacy en beveiliging** en klik op **Open toch**. Dit staat ook in het bestand *LEES MIJ*.
+
+Je browser opent vanzelf op `http://127.0.0.1:8000`, met uitleg over het gebruik. Laat het tekstvenster open zolang je luistert.
+
+**Optie C: Starten vanuit Python (Windows / macOS / Linux)**
 ```bash
 python -m venv .venv
 # Windows:

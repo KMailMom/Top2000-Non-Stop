@@ -3,16 +3,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .config import APP_VERSION, GITHUB_RELEASES_API, STATIC_DIR
+from .config import APP_VERSION, GITHUB_RELEASES_API, STATIC_DIR, find_lan_ip
 from .sonos_controller import get_local_ip_for_target
 from .stream_manager import RadioStreamManager
 from .top2000_history import load_top2000_2026
@@ -88,6 +89,12 @@ async def get_state():
     snap = manager.get_snapshot()
     snap["public_web_mode"] = PUBLIC_WEB_MODE
     return snap
+
+
+@app.get("/api/lan-address")
+def lan_address(request: Request):
+    ip = "" if PUBLIC_WEB_MODE else find_lan_ip()
+    return {"url": f"http://{ip}:{request.url.port or 80}" if ip else ""}
 
 
 @app.get("/api/config")
@@ -271,7 +278,7 @@ def _is_newer_version(current: str, latest: str) -> bool:
 
 @app.get("/api/update-check")
 async def check_for_updates():
-    fallback_url = "https://github.com/bovaha/Top2000-Non-Stop/releases/latest"
+    fallback_url = "https://github.com/KMailMom/Top2000-Non-Stop/releases/latest"
     try:
         async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
             resp = await client.get(
@@ -296,7 +303,8 @@ async def check_for_updates():
             exe_url = ""
             for asset in data.get("assets") or []:
                 name = str(asset.get("name") or "")
-                if name.lower().endswith(".exe"):
+                # Alleen Windows heeft één passend bestand; op een Mac kies je zelf op de releasepagina.
+                if sys.platform == "win32" and name.lower().endswith(".exe"):
                     exe_url = str(asset.get("browser_download_url") or "")
                     if exe_url:
                         break
