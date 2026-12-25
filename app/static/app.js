@@ -179,6 +179,10 @@
     navOptDetector: document.getElementById("navOptDetector"),
     navOptLogbook: document.getElementById("navOptLogbook"),
     btnReopenSetup: document.getElementById("btnReopenSetup"),
+    btnReopenGuide: document.getElementById("btnReopenGuide"),
+    guideOverlay: document.getElementById("guideOverlay"),
+    guideChkHide: document.getElementById("guideChkHide"),
+    btnGuideClose: document.getElementById("btnGuideClose"),
 
     sumPlaylistLabel: document.getElementById("sumPlaylistLabel"),
     sumSpeakerLabel: document.getElementById("sumSpeakerLabel"),
@@ -1826,6 +1830,26 @@
     el.setupOverlay.classList.add("hidden");
   }
 
+  // ---------- Uitleg bij het opstarten ----------
+  function openGuideOverlay() {
+    el.guideChkHide.checked = localStorage.getItem("top2000_guide_hidden") === "1";
+    el.guideOverlay.classList.remove("hidden");
+    el.guideOverlay.scrollTop = 0;
+    el.btnGuideClose.focus({ preventScroll: true });
+  }
+
+  function openSetupIfFirstVisit() {
+    if (localStorage.getItem("top2000_web_setup_done") !== "1") openSetupOverlay();
+  }
+
+  function closeGuideOverlay() {
+    localStorage.setItem("top2000_guide_hidden", el.guideChkHide.checked ? "1" : "0");
+    // Per tabblad onthouden, zodat verversen of inloggen bij Spotify de uitleg niet opnieuw opent.
+    sessionStorage.setItem("top2000_guide_seen", "1");
+    el.guideOverlay.classList.add("hidden");
+    openSetupIfFirstVisit();
+  }
+
   // ---------- Quick Speaker Picker Sheet ----------
   const speakerIconSvg = `
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -2760,6 +2784,8 @@
   el.navOptTiming.addEventListener("click", () => showOptionsSubPage("timing"));
   el.navOptDetector.addEventListener("click", () => showOptionsSubPage("detector"));
   el.navOptLogbook.addEventListener("click", () => showOptionsSubPage("logbook"));
+  el.btnReopenGuide.addEventListener("click", () => { closeOptionsOverlay(); openGuideOverlay(); });
+  el.btnGuideClose.addEventListener("click", closeGuideOverlay);
   el.btnReopenSetup.addEventListener("click", () => { closeOptionsOverlay(); openSetupOverlay(); });
 
   el.btnOptPickBrowser.addEventListener("click", () => handleQuickSpeakerPick("browser", ""));
@@ -2849,6 +2875,10 @@
   // Escape key closes overlays cleanly
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    if (!el.guideOverlay.classList.contains("hidden")) {
+      closeGuideOverlay();
+      return;
+    }
     if (!el.spotifyModalBackdrop.classList.contains("hidden")) closeSpotifyModal();
     else if (!el.speakerSheetBackdrop.classList.contains("hidden")) closeSpeakerSheet();
     else if (!el.top2000Overlay.classList.contains("hidden")) closeTop2000Overlay();
@@ -3082,10 +3112,11 @@
     renderPlayerHero();
     checkForAppUpdate();
 
-    // Show Setup C automatically on very first visit
-    if (localStorage.getItem("top2000_web_setup_done") !== "1") {
-      openSetupOverlay();
-    }
+    // Eerst de uitleg (elke keer dat de app opent, tenzij uitgezet), daarna zo nodig de instelhulp
+    const guideHidden =
+      localStorage.getItem("top2000_guide_hidden") === "1" || sessionStorage.getItem("top2000_guide_seen") === "1";
+    if (guideHidden) openSetupIfFirstVisit();
+    else openGuideOverlay();
   }
 
   boot();

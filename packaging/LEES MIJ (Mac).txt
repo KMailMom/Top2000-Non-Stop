@@ -1,0 +1,33 @@
+TOP 2000 NON-STOP VOOR MAC
+
+Je hebt macOS 14 (Sonoma) of nieuwer nodig.
+
+
+DE EERSTE KEER OPENEN
+
+De app is niet bij Apple geregistreerd. Daarom houdt je Mac hem eerst tegen.
+
+1. Dubbelklik op "Top2000-Non-Stop". Je krijgt een waarschuwing.
+   Klik op Gereed, niet op "Verplaats naar prullenmand".
+2. Open Systeeminstellingen > Privacy en beveiliging.
+3. Scrol naar beneden en klik bij Top2000-Non-Stop op "Open toch".
+4. Bevestig met je wachtwoord of Touch ID.
+
+Daarna kun je hem gewoon dubbelklikken.
+
+
+GEBRUIKEN
+
+1. Er opent een Terminal-venster. Even later opent je browser.
+   Gebeurt dat niet? Ga dan zelf naar http://127.0.0.1:8000
+2. Volg de uitleg op het scherm.
+3. Klik op Play. Bij reclame schakelt de app vanzelf over.
+
+Laat het Terminal-venster open zolang je luistert en zorg dat je Mac niet
+in slaapstand gaat. Vraagt macOS of de app verbindingen mag ontvangen?
+Klik op "Sta toe". Dat is nodig voor Sonos en Chromecast.
+
+
+STOPPEN
+
+Sluit het Terminal-venster.

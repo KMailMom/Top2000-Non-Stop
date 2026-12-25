@@ -44,7 +44,15 @@ def main() -> None:
     if IS_FROZEN:
         print(f"  Instellingen : {CONFIG_PATH}")
         print(f"  Gegevensmap  : {BASE_DIR}")
-    print("  Sluit dit venster (of druk op Ctrl+C) om te stoppen.")
+    print()
+    print("  ZO GEBRUIK JE HET")
+    print("  1. Je browser opent vanzelf. Gebeurt dat niet? Open dan zelf:")
+    print(f"     {URL}")
+    print("  2. Volg daar de uitleg en de korte instelhulp.")
+    print("  3. Klik op Play. Bij reclame schakelt de app vanzelf over.")
+    print()
+    print("  Laat dit venster open en je computer aan zolang je luistert.")
+    print("  Stoppen? Sluit dit venster (of druk op Ctrl+C).")
     print("=" * 62)
     print()
 

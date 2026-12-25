@@ -1337,3 +1337,21 @@ input[type="text"]:focus, input[type="number"]:focus, select:focus { border-colo
 .method-option strong { display: block; font-size: 14px; }
 .method-option em { margin-left: 6px; font-style: normal; font-weight: 600; font-size: 11.5px; color: #f9d976; }
 .method-option small { display: block; font-weight: 400; margin-top: 3px; font-size: 12.5px; line-height: 1.48; color: #b8c6d8; }
+
+/* ---------- Uitleg bij het opstarten ---------- */
+.guide-column { justify-content: flex-start; text-align: center; }
+.guide-column .setup-sub { margin: 0 auto; }
+.guide-logo { margin: 0 auto; }
+.guide-steps { margin: 0; padding: 0; list-style: none; counter-reset: guide; text-align: left; display: grid; gap: 14px; }
+.guide-steps li { counter-increment: guide; position: relative; padding-left: 42px; font-size: 14px; line-height: 1.5; color: #d5e0ee; }
+.guide-steps li::before {
+  content: counter(guide);
+  position: absolute; left: 0; top: 0;
+  width: 28px; height: 28px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--radio-red); color: #ffffff; font-size: 13px; font-weight: 850;
+}
+.guide-steps strong { display: block; color: #ffffff; font-size: 15px; }
+.guide-hide { display: flex; justify-content: center; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; }
+.guide-hide input { width: 18px; height: 18px; accent-color: var(--radio-red); }
+.guide-close { flex: none; width: 100%; }
