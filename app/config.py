@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import sys
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "chromecast_spotify_device_id": "",
     "chromecast_spotify_device_name": "",
 }
+
+
+def find_lan_ip() -> str:
+    """IP-adres van deze computer op het thuisnetwerk, of leeg als dat er niet is."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # UDP: kiest alleen de netwerkroute, verstuurt niets
+            ip = s.getsockname()[0]
+    except OSError:
+        return ""
+    return "" if ip.startswith(("127.", "0.")) else ip
 
 
 def load_config() -> dict[str, Any]:

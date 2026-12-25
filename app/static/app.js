@@ -181,6 +181,8 @@
     btnReopenSetup: document.getElementById("btnReopenSetup"),
     btnReopenGuide: document.getElementById("btnReopenGuide"),
     guideOverlay: document.getElementById("guideOverlay"),
+    guideLan: document.getElementById("guideLan"),
+    guideLanUrl: document.getElementById("guideLanUrl"),
     guideChkHide: document.getElementById("guideChkHide"),
     btnGuideClose: document.getElementById("btnGuideClose"),
 
@@ -1831,7 +1833,16 @@
   }
 
   // ---------- Uitleg bij het opstarten ----------
+  async function loadLanAddress() {
+    try {
+      const { url } = await (await fetch("/api/lan-address")).json();
+      el.guideLanUrl.textContent = url;
+      el.guideLan.classList.toggle("hidden", !url);
+    } catch (_) {}
+  }
+
   function openGuideOverlay() {
+    loadLanAddress();
     el.guideChkHide.checked = localStorage.getItem("top2000_guide_hidden") === "1";
     el.guideOverlay.classList.remove("hidden");
     el.guideOverlay.scrollTop = 0;

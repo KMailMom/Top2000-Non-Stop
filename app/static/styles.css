@@ -1355,3 +1355,4 @@ input[type="text"]:focus, input[type="number"]:focus, select:focus { border-colo
 .guide-hide { display: flex; justify-content: center; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; }
 .guide-hide input { width: 18px; height: 18px; accent-color: var(--radio-red); }
 .guide-close { flex: none; width: 100%; }
+.guide-url { display: block; color: var(--gold); font-weight: 700; user-select: all; overflow-wrap: anywhere; }

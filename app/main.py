@@ -8,12 +8,12 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .config import APP_VERSION, GITHUB_RELEASES_API, STATIC_DIR
+from .config import APP_VERSION, GITHUB_RELEASES_API, STATIC_DIR, find_lan_ip
 from .sonos_controller import get_local_ip_for_target
 from .stream_manager import RadioStreamManager
 from .top2000_history import load_top2000_2026
@@ -89,6 +89,12 @@ async def get_state():
     snap = manager.get_snapshot()
     snap["public_web_mode"] = PUBLIC_WEB_MODE
     return snap
+
+
+@app.get("/api/lan-address")
+def lan_address(request: Request):
+    ip = "" if PUBLIC_WEB_MODE else find_lan_ip()
+    return {"url": f"http://{ip}:{request.url.port or 80}" if ip else ""}
 
 
 @app.get("/api/config")
