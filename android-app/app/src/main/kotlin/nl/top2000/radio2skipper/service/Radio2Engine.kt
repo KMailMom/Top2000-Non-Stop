@@ -27,6 +27,9 @@ import nl.top2000.radio2skipper.audio.DetectionResult
 import nl.top2000.radio2skipper.audio.JingleDetector
 import nl.top2000.radio2skipper.audio.LiveMp3PcmDecoder
 import nl.top2000.radio2skipper.audio.LocalStreamServer
+import nl.top2000.radio2skipper.audio.WaveHitKind
+import nl.top2000.radio2skipper.audio.WaveResult
+import nl.top2000.radio2skipper.audio.WaveformJingleDetector
 import nl.top2000.radio2skipper.data.NowPlayingFetcher
 import nl.top2000.radio2skipper.data.PlaylistLinks
 import nl.top2000.radio2skipper.data.SettingsRepository
@@ -36,6 +39,7 @@ import nl.top2000.radio2skipper.dlna.DlnaController
 import nl.top2000.radio2skipper.model.AppSettings
 import nl.top2000.radio2skipper.net.UpdateChecker
 import nl.top2000.radio2skipper.model.ChromecastDeviceInfo
+import nl.top2000.radio2skipper.model.DetectionMethod
 import nl.top2000.radio2skipper.model.DlnaDeviceInfo
 import nl.top2000.radio2skipper.model.LogEntry
 import nl.top2000.radio2skipper.model.MusicService
@@ -72,6 +76,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val settingsRepo = SettingsRepository(appContext)
     private val detector = JingleDetector()
+    private val waveDetector = WaveformJingleDetector()
     private val mp3Buffer = DelayedMp3Buffer()
     private val localServer = LocalStreamServer(
         buffer = mp3Buffer,
@@ -109,6 +114,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
     private var switchJob: Job? = null
     private var musicCheckJob: Job? = null
 
+    private var activeDetectionMethod: DetectionMethod? = null
     @Volatile private var lastIntroScore = 0f
     @Volatile private var lastIntroName = ""
     @Volatile private var lastOutroScore = 0f
@@ -784,6 +790,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
 
     fun reloadJingles() {
         detector.clearTemplates()
+        waveDetector.clearTemplates()
         val am = appContext.assets
         for (kind in listOf("intro", "outro")) {
             val assetDir = "jingles/$kind"
@@ -793,6 +800,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                     am.open("$assetDir/$name").use { stream ->
                         val pcm = JingleDetector.decodeWavStream(stream)
                         detector.addTemplateFromPcm(kind, name, pcm, isCustom = false)
+                        waveDetector.addTemplate(kind, name, pcm)
                     }
                 }.onFailure {
                     Log.w(TAG, "Kon standaard jingle $name niet laden: ${it.message}")
@@ -805,6 +813,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                     f.inputStream().use { stream ->
                         val pcm = JingleDetector.decodeWavStream(stream)
                         detector.addTemplateFromPcm(kind, f.name, pcm, isCustom = true)
+                        waveDetector.addTemplate(kind, f.name, pcm)
                     }
                 }
             }
@@ -1068,6 +1077,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
         localServer.stop()
         mp3Buffer.clear()
         detector.resetStreamState()
+        waveDetector.resetStreamState()
         stateMachine.reset()
 
         _uiState.update {
@@ -1385,6 +1395,7 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 val urlStr = _uiState.value.settings.streamUrl
                 _uiState.update { it.copy(streamStatus = StreamStatus.CONNECTING, streamError = "") }
                 detector.resetStreamState()
+                waveDetector.resetStreamState()
 
                 // Decoding runs separately: a slow phone would otherwise delay the audio itself,
                 // most noticeably while the connect burst comes in.
@@ -1484,7 +1495,18 @@ class Radio2Engine private constructor(private val appContext: Context) {
     }
 
     private suspend fun decodeAndDetect(input: Channel<ByteArray>) {
-        val decoder = LiveMp3PcmDecoder { pcm8k -> onDetectionResult(detector.processPcm(pcm8k)) }
+        val decoder = LiveMp3PcmDecoder { pcm8k ->
+            val method = _uiState.value.settings.detectionMethod
+            val useWave = method == DetectionMethod.WAVEFORM
+            if (method != activeDetectionMethod) {
+                // Oude audio in de buffers mag na wisselen van methode niet meer meetellen
+                activeDetectionMethod = method
+                detector.resetStreamState()
+                waveDetector.resetStreamState()
+            }
+            val res = detector.processPcm(pcm8k, scoreTemplates = !useWave)
+            onDetectionResult(res, if (useWave) waveDetector.processPcm(pcm8k) else null)
+        }
         try {
             decoder.start()
             for (bytes in input) decoder.feedMp3Bytes(bytes)
@@ -1527,9 +1549,19 @@ class Radio2Engine private constructor(private val appContext: Context) {
                 cfg.outputMode == OutputMode.CHROMECAST,
         )
 
-    private fun onDetectionResult(res: DetectionResult) {
+    /** Maps the waveform scores onto the existing meter fields (intro gauge also shows the lead sound). */
+    private fun meterResult(classic: DetectionResult, wave: WaveResult?): DetectionResult =
+        if (wave == null) classic else classic.copy(
+            introScore = max(wave.lead, wave.intro),
+            introName = "geluidsgolf",
+            outroScore = wave.outro,
+            outroName = "geluidsgolf",
+        )
+
+    private fun onDetectionResult(classic: DetectionResult, wave: WaveResult?) {
         if (!_uiState.value.isRunning) return
         val now = System.currentTimeMillis()
+        val res = meterResult(classic, wave)
         lastIntroScore = res.introScore
         lastIntroName = res.introName
         lastOutroScore = res.outroScore
@@ -1548,18 +1580,38 @@ class Radio2Engine private constructor(private val appContext: Context) {
         val cal = Calendar.getInstance()
         val curHour = cal.get(Calendar.HOUR_OF_DAY)
         val curMinute = cal.get(Calendar.MINUTE)
-        val policy = currentPolicyConfig(cfg)
-        val effectiveIntroThresh = SwitchStateMachine.effectiveIntroThreshold(cfg.introThreshold, curHour, curMinute)
+        val basePolicy = currentPolicyConfig(cfg)
+        val policy = if (wave == null) basePolicy else basePolicy.copy(
+            introThreshold = WaveformJingleDetector.JINGLE_THRESHOLD,
+            outroThreshold = WaveformJingleDetector.JINGLE_THRESHOLD,
+            scoresAreConfirmed = true,
+        )
+        val effectiveIntroThresh = if (wave != null) {
+            policy.introThreshold
+        } else {
+            SwitchStateMachine.effectiveIntroThreshold(cfg.introThreshold, curHour, curMinute)
+        }
+        // Geluidsgolf: alleen bevestigde herkenningen tellen; het voorgeluidje geldt als start van blok 1.
+        val outroHit = wave?.hits?.firstOrNull { it.kind == WaveHitKind.OUTRO }
+        val introHit = wave?.hits?.firstOrNull { it.kind == WaveHitKind.INTRO }
+            ?: wave?.hits?.firstOrNull { it.kind == WaveHitKind.LEAD && stateMachine.playbackMode == PlaybackMode.RADIO }
+        val decideIntro = if (wave == null) res.introScore else introHit?.score ?: 0f
+        val decideOutro = if (wave == null) res.outroScore else outroHit?.score ?: 0f
+        val decideIntroName = when {
+            introHit == null -> res.introName
+            introHit.kind == WaveHitKind.LEAD -> "voorgeluidje"
+            else -> introHit.name
+        }
 
         val action = stateMachine.evaluateDetection(
             DetectionTickInput(
                 nowMs = now,
                 hourOfDay = curHour,
                 minuteOfHour = curMinute,
-                introScore = res.introScore,
-                introName = res.introName,
-                outroScore = res.outroScore,
-                outroName = res.outroName,
+                introScore = decideIntro,
+                introName = decideIntroName,
+                outroScore = decideOutro,
+                outroName = outroHit?.name ?: res.outroName,
                 spotPauses60s = pauses60s,
             ),
             policy,
@@ -1582,9 +1634,9 @@ class Radio2Engine private constructor(private val appContext: Context) {
                         lastNearMissLogAtMs = now
                         addLog("info", "Bijna-match intro: ${(res.introScore * 100).toInt()}% (actieve drempel ${(effectiveIntroThresh * 100).toInt()}%)")
                     }
-                } else if (res.outroScore >= 0.35f && res.outroScore < cfg.outroThreshold && now - lastNearMissLogAtMs > 15_000L) {
+                } else if (res.outroScore >= (if (wave == null) 0.35f else 0.28f) && res.outroScore < policy.outroThreshold && now - lastNearMissLogAtMs > 15_000L) {
                     lastNearMissLogAtMs = now
-                    addLog("info", "Bijna-match outro: ${(res.outroScore * 100).toInt()}% (drempel staat op ${(cfg.outroThreshold * 100).toInt()}%)")
+                    addLog("info", "Bijna-match outro: ${(res.outroScore * 100).toInt()}% (drempel staat op ${(policy.outroThreshold * 100).toInt()}%)")
                 }
             }
         }

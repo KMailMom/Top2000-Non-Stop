@@ -1,5 +1,6 @@
 {
   "stream_url": "https://icecast.omroep.nl/radio2-bb-mp3",
+  "detection_method": "waveform",
   "intro_threshold": 0.45,
   "outro_threshold": 0.48,
   "delay_seconds": 4.0,

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.7.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/bovaha/Top2000-Non-Stop/releases/latest"
 if IS_FROZEN:
     BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
@@ -29,8 +29,11 @@ CONFIG_PATH = BASE_DIR / "config.json"
 
 AUDIO_EXTENSIONS = {".mp4", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".webm"}
 
+DETECTION_METHODS = ("waveform", "classic")
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "stream_url": "https://icecast.omroep.nl/radio2-bb-mp3",
+    "detection_method": "waveform",  # "waveform" (geluidsgolf) of "classic" (klankpatroon)
     "intro_threshold": 0.45,
     "outro_threshold": 0.44,
     "delay_seconds": 4.0,
@@ -91,6 +94,8 @@ def ensure_bundled_jingles() -> None:
 def save_config(updates: dict[str, Any]) -> dict[str, Any]:
     cfg = load_config()
     for key, val in updates.items():
+        if key == "detection_method" and val not in DETECTION_METHODS:
+            continue
         if key in DEFAULT_CONFIG:
             cfg[key] = val
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)

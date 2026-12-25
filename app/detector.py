@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from .config import AUDIO_EXTENSIONS, INTRO_DIR, OUTRO_DIR, ensure_bundled_jingles, find_ffmpeg
+from .wave_detector import WaveformJingleDetector
 
 try:
     import av  # type: ignore
@@ -187,6 +188,7 @@ class JingleDetector:
     def __init__(self) -> None:
         self.intro_templates: list[JingleTemplate] = []
         self.outro_templates: list[JingleTemplate] = []
+        self.wave = WaveformJingleDetector()
         self._pcm_tail = np.empty(0, dtype=np.float32)
         self._frame_buffer = np.empty((0, N_BANDS), dtype=np.float32)
         self._energy_buffer = np.empty(0, dtype=np.float32)
@@ -201,6 +203,7 @@ class JingleDetector:
         self.load_errors = []
         intros: list[JingleTemplate] = []
         outros: list[JingleTemplate] = []
+        wave = WaveformJingleDetector()
 
         for kind, folder, target in (
             ("intro", INTRO_DIR, intros),
@@ -215,6 +218,7 @@ class JingleDetector:
                     raw = decode_audio_file(path, ffmpeg_bin)
                     trimmed = trim_silence(raw)
                     duration = len(trimmed) / SAMPLE_RATE
+                    wave.add_template(kind, path.name, trimmed)
                     # For longer intro jingles (>= 5.2s, like the 7.4s Radio 2 STER intro),
                     # extract the clean central melody (2.5s .. len - 1.4s). This removes both
                     # leading DJ talk-over and the trailing fade-to-silence that otherwise causes
@@ -262,6 +266,7 @@ class JingleDetector:
 
         self.intro_templates = intros
         self.outro_templates = outros
+        self.wave = wave
         longest = max(
             [t.n_frames for t in (intros + outros)] or [250]
         )
@@ -273,6 +278,7 @@ class JingleDetector:
         self._pcm_tail = np.empty(0, dtype=np.float32)
         self._frame_buffer = np.empty((0, N_BANDS), dtype=np.float32)
         self._energy_buffer = np.empty(0, dtype=np.float32)
+        self.wave.reset_stream_state()
 
     def list_jingles(self) -> dict[str, Any]:
         return {
@@ -282,6 +288,12 @@ class JingleDetector:
         }
 
     def process_pcm(self, pcm_chunk: np.ndarray) -> dict[str, Any]:
+        """Run both detection methods; the stream manager decides which one may switch."""
+        result = self._process_classic(pcm_chunk)
+        result["wave"] = self.wave.process_pcm(pcm_chunk)
+        return result
+
+    def _process_classic(self, pcm_chunk: np.ndarray) -> dict[str, Any]:
         """Feed a chunk of 8 kHz mono float32 samples and return peak intro/outro scores."""
         if len(pcm_chunk) == 0:
             return {
