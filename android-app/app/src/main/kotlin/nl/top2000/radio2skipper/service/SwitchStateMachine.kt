@@ -16,6 +16,8 @@ data class SwitchPolicyConfig(
     val delaySeconds: Float = 4.0f,
     val crossfadeSeconds: Float = 2.0f,
     val isExternalNetworkSpeaker: Boolean = false,
+    /** Scores are already confirmed detections: skip the time-of-day adjustment of the intro threshold. */
+    val scoresAreConfirmed: Boolean = false,
 )
 
 data class DetectionTickInput(
@@ -140,7 +142,11 @@ class SwitchStateMachine {
 
     fun evaluateDetection(input: DetectionTickInput, cfg: SwitchPolicyConfig): SwitchAction {
         val now = input.nowMs
-        val effectiveIntro = effectiveIntroThreshold(cfg.introThreshold, input.hourOfDay, input.minuteOfHour)
+        val effectiveIntro = if (cfg.scoresAreConfirmed) {
+            cfg.introThreshold
+        } else {
+            effectiveIntroThreshold(cfg.introThreshold, input.hourOfDay, input.minuteOfHour)
+        }
         val sinceSwitchSec = (now - lastSwitchAtMs) / 1000f
 
         if (playbackMode == PlaybackMode.RADIO) {

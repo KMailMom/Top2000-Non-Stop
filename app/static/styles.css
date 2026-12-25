@@ -1324,3 +1324,16 @@ input[type="text"]:focus, input[type="number"]:focus, select:focus { border-colo
 .action-modal-steps li { margin-bottom: 4px; }
 .action-modal-actions { display: flex; gap: 8px; margin-top: 4px; }
 .action-modal-actions .btn { flex: 1; }
+
+/* ---------- Keuze herkenningsmethode ---------- */
+.method-options { display: grid; gap: 10px; margin-top: 12px; }
+.method-option {
+  display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 14px;
+}
+.method-option:has(input:checked) { border-color: #f9d976; background: rgba(249, 217, 118, 0.08); }
+.method-option:focus-within { outline: 2px solid #f9d976; outline-offset: 2px; }
+.method-option input { margin: 3px 0 0; flex: none; accent-color: #f9d976; }
+.method-option strong { display: block; font-size: 14px; }
+.method-option em { margin-left: 6px; font-style: normal; font-weight: 600; font-size: 11.5px; color: #f9d976; }
+.method-option small { display: block; font-weight: 400; margin-top: 3px; font-size: 12.5px; line-height: 1.48; color: #b8c6d8; }

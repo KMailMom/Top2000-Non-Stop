@@ -116,7 +116,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import nl.top2000.radio2skipper.R
 import nl.top2000.radio2skipper.data.NowPlayingFetcher
+import nl.top2000.radio2skipper.audio.WaveformJingleDetector
 import nl.top2000.radio2skipper.model.AppSettings
+import nl.top2000.radio2skipper.model.DetectionMethod
 import nl.top2000.radio2skipper.model.NewsStage
 import nl.top2000.radio2skipper.model.NowPlayingInfo
 import nl.top2000.radio2skipper.model.OutputMode
@@ -1871,7 +1873,11 @@ private fun OptionsScreen(
                     SettingsGroupSection("GEAVANCEERD") {
                         SettingsNavRow(
                             title = "Herkenningsmeter & gevoeligheid",
-                            subtitle = "Intro ${(uiState.settings.introThreshold * 100).roundToInt()}% • Outro ${(uiState.settings.outroThreshold * 100).roundToInt()}%",
+                            subtitle = if (uiState.settings.detectionMethod == DetectionMethod.WAVEFORM) {
+                                "Geluidsgolf (nieuw)"
+                            } else {
+                                "Klankpatroon • Intro ${(uiState.settings.introThreshold * 100).roundToInt()}% • Outro ${(uiState.settings.outroThreshold * 100).roundToInt()}%"
+                            },
                             onClick = { activeSubPage = SettingsSubPage.DETECTOR },
                         )
                         SettingsRowDivider()
@@ -2174,6 +2180,26 @@ private fun OptionsScreen(
                 }
 
                 SettingsSubPage.DETECTOR -> {
+                    val useWaveform = uiState.settings.detectionMethod == DetectionMethod.WAVEFORM
+                    SettingsGroupSection("HERKENNINGSMETHODE") {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            DetectionMethodOption(
+                                title = "Geluidsgolf",
+                                badge = "nieuw • aanbevolen",
+                                explanation = "Vergelijkt de radio rechtstreeks met de jingle-opname. Herkent ook jingles waar doorheen gepraat wordt, en het geluidje vóór het eerste reclameblok. Je hoeft niets in te stellen.",
+                                selected = useWaveform,
+                                onClick = { engine.updateSettings { it.copy(detectionMethod = DetectionMethod.WAVEFORM) } },
+                            )
+                            DetectionMethodOption(
+                                title = "Klankpatroon",
+                                badge = "oud",
+                                explanation = "Vergelijkt hoe de jingle ongeveer klinkt. Minder nauwkeurig, maar de gevoeligheid is zelf in te stellen. Handig als Radio 2 een andere jingle gaat gebruiken.",
+                                selected = !useWaveform,
+                                onClick = { engine.updateSettings { it.copy(detectionMethod = DetectionMethod.CLASSIC) } },
+                            )
+                        }
+                    }
+
                     SettingsGroupSection("LIVE HERKENNINGSMETER") {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(
@@ -2191,13 +2217,13 @@ private fun OptionsScreen(
                             ScoreGaugeRow(
                                 label = "Intro-jingle (start reclame)",
                                 score = uiState.introScore,
-                                threshold = uiState.settings.introThreshold,
+                                threshold = if (useWaveform) WaveformJingleDetector.JINGLE_THRESHOLD else uiState.settings.introThreshold,
                                 barColor = RadioRedBright,
                             )
                             ScoreGaugeRow(
                                 label = "Outro-jingle (einde reclame)",
                                 score = uiState.outroScore,
-                                threshold = uiState.settings.outroThreshold,
+                                threshold = if (useWaveform) WaveformJingleDetector.JINGLE_THRESHOLD else uiState.settings.outroThreshold,
                                 barColor = SpotifyGreen,
                             )
 
@@ -2212,34 +2238,35 @@ private fun OptionsScreen(
                         }
                     }
 
-                    SettingsGroupSection("GEVOELIGHEID & JINGLES") {
+                    SettingsGroupSection(if (useWaveform) "JINGLES" else "GEVOELIGHEID & JINGLES") {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                "Lager = pakt jingles sneller op; hoger = voorkomt onterecht wisselen.",
-                                color = TextMuted,
-                                fontSize = 12.sp,
-                            )
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Gevoeligheid Intro", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                                Text("${(uiState.settings.introThreshold * 100).roundToInt()}%", color = TopGoldLight, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Slider(
-                                value = uiState.settings.introThreshold,
-                                onValueChange = { v -> engine.updateSettings { it.copy(introThreshold = v) } },
-                                valueRange = 0.20f..0.90f,
-                            )
+                            if (!useWaveform) {
+                                Text(
+                                    "Lager = pakt jingles sneller op; hoger = voorkomt onterecht wisselen.",
+                                    color = TextMuted,
+                                    fontSize = 12.sp,
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Gevoeligheid Intro", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${(uiState.settings.introThreshold * 100).roundToInt()}%", color = TopGoldLight, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Slider(
+                                    value = uiState.settings.introThreshold,
+                                    onValueChange = { v -> engine.updateSettings { it.copy(introThreshold = v) } },
+                                    valueRange = 0.20f..0.90f,
+                                )
 
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Gevoeligheid Outro", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                                Text("${(uiState.settings.outroThreshold * 100).roundToInt()}%", color = TopGoldLight, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Gevoeligheid Outro", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${(uiState.settings.outroThreshold * 100).roundToInt()}%", color = TopGoldLight, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Slider(
+                                    value = uiState.settings.outroThreshold,
+                                    onValueChange = { v -> engine.updateSettings { it.copy(outroThreshold = v) } },
+                                    valueRange = 0.20f..0.90f,
+                                )
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                             }
-                            Slider(
-                                value = uiState.settings.outroThreshold,
-                                onValueChange = { v -> engine.updateSettings { it.copy(outroThreshold = v) } },
-                                valueRange = 0.20f..0.90f,
-                            )
-
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                             Text("Geladen jingles", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text(
                                 uiState.jingles.joinToString(" • ") { "${it.kind}: ${it.name} (${"%.1f".format(it.durationSeconds)}s)" },
@@ -2491,6 +2518,34 @@ private fun SectionCard(content: @Composable () -> Unit) {
 }
 
 @Composable
+private fun DetectionMethodOption(
+    title: String,
+    badge: String,
+    explanation: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) TopGold.copy(alpha = 0.10f) else Color.Transparent)
+            .border(1.dp, if (selected) TopGold else Color.White.copy(alpha = 0.12f), shape)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (selected) "●" else "○", color = if (selected) TopGold else TextMuted, fontSize = 14.sp)
+            Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text(badge, color = TopGoldLight, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Text(explanation, color = TextMuted, fontSize = 12.sp, lineHeight = 17.sp)
+    }
+}
+
+@Composable
 private fun ScoreGaugeRow(
     label: String,
     score: Float,
@@ -2531,8 +2586,11 @@ private fun ScoreHistoryChart(uiState: RadioUiState, modifier: Modifier) {
         val h = size.height
         val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
 
-        val introY = h * (1f - uiState.settings.introThreshold.coerceIn(0f, 1f))
-        val outroY = h * (1f - uiState.settings.outroThreshold.coerceIn(0f, 1f))
+        val useWaveform = uiState.settings.detectionMethod == DetectionMethod.WAVEFORM
+        val introThreshold = if (useWaveform) WaveformJingleDetector.JINGLE_THRESHOLD else uiState.settings.introThreshold
+        val outroThreshold = if (useWaveform) WaveformJingleDetector.JINGLE_THRESHOLD else uiState.settings.outroThreshold
+        val introY = h * (1f - introThreshold.coerceIn(0f, 1f))
+        val outroY = h * (1f - outroThreshold.coerceIn(0f, 1f))
         drawLine(RadioRedBright.copy(alpha = 0.55f), Offset(0f, introY), Offset(w, introY), strokeWidth = 2f, pathEffect = dash)
         drawLine(SpotifyGreen.copy(alpha = 0.55f), Offset(0f, outroY), Offset(w, outroY), strokeWidth = 2f, pathEffect = dash)
 
