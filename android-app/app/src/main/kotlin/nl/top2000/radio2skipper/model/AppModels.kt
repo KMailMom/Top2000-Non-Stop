@@ -26,6 +26,13 @@ enum class MusicService(val label: String) {
     }
 }
 
+/** WAVEFORM = geluidsgolf (nieuw), CLASSIC = klankpatroon (oud). */
+@Serializable
+enum class DetectionMethod {
+    WAVEFORM,
+    CLASSIC,
+}
+
 enum class PlaybackMode {
     RADIO,
     COMMERCIAL,
@@ -52,6 +59,7 @@ data class AppSettings(
     val outputMode: OutputMode = OutputMode.SONOS,
     val musicService: MusicService = MusicService.SPOTIFY,
     val streamUrl: String = "https://icecast.omroep.nl/radio2-bb-mp3",
+    val detectionMethod: DetectionMethod = DetectionMethod.WAVEFORM,
     val introThreshold: Float = 0.45f,
     val outroThreshold: Float = 0.44f,
     val delaySeconds: Float = 4.0f,

@@ -134,8 +134,9 @@ class JingleDetector {
         energyRing.clear()
     }
 
+    /** With [scoreTemplates] = false only the audio level and micro-silences are measured (saves battery). */
     @Synchronized
-    fun processPcm(chunk: FloatArray): DetectionResult {
+    fun processPcm(chunk: FloatArray, scoreTemplates: Boolean = true): DetectionResult {
         if (chunk.isEmpty()) {
             return DetectionResult(0f, "", 0f, "", 0f)
         }
@@ -179,7 +180,7 @@ class JingleDetector {
         val audioLevel = min(1f, rms * 2.2f)
         val silenceMs = silenceFrames * ((HOP_LENGTH * 1000) / SAMPLE_RATE)
 
-        if (nNew <= 0) {
+        if (nNew <= 0 || !scoreTemplates) {
             return DetectionResult(0f, "", 0f, "", audioLevel, silenceMs)
         }
 

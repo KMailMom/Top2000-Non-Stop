@@ -18,6 +18,7 @@ import numpy as np
 from .chromecast_controller import ChromecastController
 from .config import LOGS_DIR, find_ffmpeg, load_config, save_config
 from .detector import JingleDetector, SAMPLE_RATE
+from .wave_detector import JINGLE_THRESHOLD
 from .sonos_controller import SonosController
 from .top2000_history import Top2000History
 
@@ -191,6 +192,7 @@ class RadioStreamManager:
         self._log_bucket_intro_full: float = 0.0
         self._log_bucket_intro_core: float = 0.0
         self._log_bucket_outro: float = 0.0
+        self._log_bucket_wave: dict[str, float] = {}
         self._log_bucket_silence_ms: int = 0
         self._log_bucket_min_rms: float = 1.0
         self._log_bucket_flux_sum: float = 0.0
@@ -258,6 +260,7 @@ class RadioStreamManager:
         self._write_diag_log(
             {
                 "kind": "session_start",
+                "detection_method": self._detection_method(),
                 "intro_threshold": self.config.get("intro_threshold", 0.48),
                 "outro_threshold": self.config.get("outro_threshold", 0.48),
                 "skip_news_and_traffic": self.config.get("skip_news_and_traffic", False),
@@ -818,6 +821,9 @@ class RadioStreamManager:
         cur = dt or datetime.now()
         return cur.minute >= 54 or cur.minute <= 12
 
+    def _detection_method(self) -> str:
+        return "classic" if self.config.get("detection_method") == "classic" else "waveform"
+
     def _effective_intro_threshold(self, dt: datetime | None = None) -> float:
         """Adaptive intro threshold calibrated on 10 day+night NPO Radio 2 replays:
         - Daytime/evening (06:00-23:59) inside :54-:12: base - 8% (min 36%, default 37%)
@@ -949,12 +955,21 @@ class RadioStreamManager:
         intro_full = float(res.get("intro_full_score", intro_score))
         intro_core = float(res.get("intro_core_score", 0.0))
         outro_score = float(res["outro_score"])
+        intro_name = str(res["intro_name"])
+        outro_name = str(res["outro_name"])
+        wave = res.get("wave") or {}
+        use_wave = self._detection_method() == "waveform"
+        if use_wave:
+            # De meter toont de golfvorm-scores; schakelen gebeurt hieronder alleen op bevestigde events.
+            intro_score = intro_full = max(float(wave.get("lead", 0.0)), float(wave.get("intro", 0.0)))
+            intro_core = 0.0
+            outro_score = float(wave.get("outro", 0.0))
         self._last_intro_score = intro_score
         self._last_intro_full_score = intro_full
         self._last_intro_core_score = intro_core
-        self._last_intro_name = str(res["intro_name"])
+        self._last_intro_name = intro_name
         self._last_outro_score = outro_score
-        self._last_outro_name = str(res["outro_name"])
+        self._last_outro_name = outro_name
         self._audio_level = float(res["audio_level"])
 
         self._peak_intro_window.append((now, intro_score))
@@ -971,6 +986,8 @@ class RadioStreamManager:
             self._log_bucket_intro_core = intro_core
         if outro_score > self._log_bucket_outro:
             self._log_bucket_outro = outro_score
+        for key in ("lead", "intro", "outro"):
+            self._log_bucket_wave[key] = max(self._log_bucket_wave.get(key, 0.0), float(wave.get(key, 0.0)))
         self._log_bucket_silence_ms += int(res.get("silence_ms", 0))
         chunk_min_rms = float(res.get("min_rms", 1.0))
         if chunk_min_rms < self._log_bucket_min_rms:
@@ -981,6 +998,9 @@ class RadioStreamManager:
 
         intro_thresh = self._effective_intro_threshold(dt_override)
         outro_thresh = float(self.config.get("outro_threshold", 0.55))
+        base_intro = float(self.config.get("intro_threshold", 0.45))
+        if use_wave:
+            intro_thresh = outro_thresh = base_intro = JINGLE_THRESHOLD
         cooldown = float(self.config.get("cooldown_seconds", 12.0))
         delay_s = float(self.config.get("delay_seconds", 4.0))
         crossfade_s = float(self.config.get("crossfade_seconds", 2.0))
@@ -1013,20 +1033,30 @@ class RadioStreamManager:
                 }
             )
 
+        if use_wave:
+            # Alleen bevestigde herkenningen tellen. Het voorgeluidje telt als start van blok 1.
+            intro_score = outro_score = 0.0
+            for hit in wave.get("events", ()):
+                if hit["kind"] == "outro":
+                    outro_score, outro_name = float(hit["score"]), str(hit["name"])
+                elif hit["kind"] == "intro":
+                    intro_score, intro_name = float(hit["score"]), str(hit["name"])
+                elif self.mode == "radio" and intro_score == 0.0:
+                    intro_score, intro_name = float(hit["score"]), "voorgeluidje"
+
         since_switch = now - self._last_switch_at
 
         if self.mode == "radio":
-            base_intro = float(self.config.get("intro_threshold", 0.45))
             intro_dominates = (intro_score >= outro_score + 0.03) or (intro_score >= base_intro)
             if intro_score >= intro_thresh and intro_dominates and since_switch >= cooldown:
                 fade_delay_ms = int(max(0.0, delay_s - crossfade_s) * 1000)
                 self._switch_mode(
                     "commercial",
-                    f"Reclame-intro herkend ({res['intro_name']}, {int(intro_score * 100)}%) -> Spotify",
+                    f"Reclame-intro herkend ({intro_name}, {int(intro_score * 100)}%) -> Spotify",
                     "intro",
                     fade_start_delay_ms=fade_delay_ms,
                     score=intro_score,
-                    jingle=res["intro_name"],
+                    jingle=intro_name,
                     now_override=now,
                     dt_override=dt_override,
                 )
@@ -1034,7 +1064,6 @@ class RadioStreamManager:
         elif self.mode in ("commercial", "manual_spotify"):
             skip_news = bool(self.config.get("skip_news_and_traffic", False))
             cur_min = (dt_override or datetime.now()).minute
-            base_intro = float(self.config.get("intro_threshold", 0.45))
             is_strong_intro = intro_score >= base_intro and intro_score > outro_score + 0.05
 
             in_news_block2 = self._news_stage == "news_traffic" and (now - self._last_outro_heard_at) >= 15.0
@@ -1050,9 +1079,9 @@ class RadioStreamManager:
                 self._last_intro_heard_at = now
                 ev = self._add_event(
                     "intro",
-                    f"2e reclame-intro herkend ({res['intro_name']}, {int(intro_score * 100)}%) na nieuws/verkeer — blijft op Spotify tot 2e outro",
+                    f"2e reclame-intro herkend ({intro_name}, {int(intro_score * 100)}%) na nieuws/verkeer — blijft op Spotify tot 2e outro",
                     score=intro_score,
-                    jingle=res["intro_name"],
+                    jingle=intro_name,
                 )
                 self._broadcast({"type": "event", "event": ev})
             elif (
@@ -1084,7 +1113,7 @@ class RadioStreamManager:
                     self._handle_outro_during_commercial(
                         now,
                         outro_score,
-                        res["outro_name"],
+                        outro_name,
                         fade_delay_ms,
                         is_simulation=False,
                         current_dt=dt_override,
@@ -1129,6 +1158,8 @@ class RadioStreamManager:
                             "intro_full": round(self._log_bucket_intro_full, 3),
                             "intro_core": round(self._log_bucket_intro_core, 3),
                             "outro": round(self._log_bucket_outro, 3),
+                            "method": self._detection_method(),
+                            "wave": {k: round(v, 3) for k, v in self._log_bucket_wave.items()},
                             "audio": round(self._audio_level, 3),
                             "min_rms": round(self._log_bucket_min_rms, 4) if self._log_bucket_chunks > 0 else 0.0,
                             "silence_ms": self._log_bucket_silence_ms,
@@ -1142,6 +1173,7 @@ class RadioStreamManager:
                     self._log_bucket_intro_full = 0.0
                     self._log_bucket_intro_core = 0.0
                     self._log_bucket_outro = 0.0
+                    self._log_bucket_wave = {}
                     self._log_bucket_silence_ms = 0
                     self._log_bucket_min_rms = 1.0
                     self._log_bucket_flux_sum = 0.0

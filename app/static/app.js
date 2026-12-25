@@ -233,6 +233,8 @@
     introMatchName: document.getElementById("introMatchName"),
     outroMatchName: document.getElementById("outroMatchName"),
     scoreChart: document.getElementById("scoreChart"),
+    detectionMethodInputs: document.querySelectorAll('input[name="detectionMethod"]'),
+    classicSliders: document.getElementById("classicSliders"),
     introThreshold: document.getElementById("introThreshold"),
     introThresholdVal: document.getElementById("introThresholdVal"),
     outroThreshold: document.getElementById("outroThreshold"),
@@ -1759,7 +1761,8 @@
 
     const iPct = Math.round((state.config.intro_threshold ?? 0.45) * 100);
     const oPct = Math.round((state.config.outro_threshold ?? 0.48) * 100);
-    el.sumDetectorLabel.textContent = `Intro ${iPct}% • Outro ${oPct}%`;
+    el.sumDetectorLabel.textContent =
+      state.config.detection_method === "classic" ? `Klankpatroon • Intro ${iPct}% • Outro ${oPct}%` : "Geluidsgolf (nieuw)";
   }
 
   function openOptionsOverlay(sub = null) {
@@ -2308,6 +2311,23 @@
     el.audioLevelBar.style.width = `${Math.round((audioLevel || 0) * 100)}%`;
   }
 
+  // Vaste drempel van de geluidsgolf-methode (JINGLE_THRESHOLD in wave_detector.py)
+  const WAVEFORM_THRESHOLD_PCT = 35;
+
+  function isWaveformMethod() {
+    return state.config.detection_method !== "classic";
+  }
+
+  function syncDetectionMethodUi() {
+    const wave = isWaveformMethod();
+    el.detectionMethodInputs.forEach((i) => { i.checked = i.value === (wave ? "waveform" : "classic"); });
+    el.classicSliders.classList.toggle("hidden", wave);
+    el.introThreshMarker.style.left = `${wave ? WAVEFORM_THRESHOLD_PCT : el.introThreshold.value}%`;
+    el.outroThreshMarker.style.left = `${wave ? WAVEFORM_THRESHOLD_PCT : el.outroThreshold.value}%`;
+    updateSettingsSummaries();
+    drawScoreChart();
+  }
+
   function updateConfigUi(cfg) {
     state.config = cfg || {};
     const introPct = Math.round((cfg.intro_threshold ?? 0.45) * 100);
@@ -2315,10 +2335,9 @@
 
     el.introThreshold.value = introPct;
     el.introThresholdVal.textContent = `${introPct}%`;
-    el.introThreshMarker.style.left = `${introPct}%`;
     el.outroThreshold.value = outroPct;
     el.outroThresholdVal.textContent = `${outroPct}%`;
-    el.outroThreshMarker.style.left = `${outroPct}%`;
+    syncDetectionMethodUi();
 
     el.delaySeconds.value = cfg.delay_seconds ?? 4.0;
     el.crossfadeSeconds.value = cfg.crossfade_seconds ?? 2.0;
@@ -2524,8 +2543,8 @@
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     }
 
-    const introTh = Number(el.introThreshold.value) / 100;
-    const outroTh = Number(el.outroThreshold.value) / 100;
+    const introTh = (isWaveformMethod() ? WAVEFORM_THRESHOLD_PCT : Number(el.introThreshold.value)) / 100;
+    const outroTh = (isWaveformMethod() ? WAVEFORM_THRESHOLD_PCT : Number(el.outroThreshold.value)) / 100;
     ctx.save();
     ctx.setLineDash([5, 5]);
     ctx.strokeStyle = "rgba(255, 91, 102, 0.55)";
@@ -2868,6 +2887,21 @@
     syncMainVolumeSlider();
   });
   el.volSpotify.addEventListener("change", () => apiPost("/api/config", { volume_spotify: state.spotifyVolumeTarget }));
+
+  el.detectionMethodInputs.forEach((input) =>
+    input.addEventListener("change", async () => {
+      if (!input.checked) return;
+      const previous = state.config.detection_method;
+      state.config.detection_method = input.value;
+      syncDetectionMethodUi();
+      try {
+        await apiPost("/api/config", { detection_method: input.value });
+      } catch (_) {
+        state.config.detection_method = previous;
+        syncDetectionMethodUi();
+      }
+    })
+  );
 
   el.introThreshold.addEventListener("input", () => {
     el.introThresholdVal.textContent = `${el.introThreshold.value}%`;

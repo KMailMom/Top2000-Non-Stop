@@ -297,4 +297,17 @@ class SwitchStateMachineTest {
         val ret = sm.evaluateDetection(DetectionTickInput(525_000L, 14, 4, 0.0f, "", 0.78f, "outro.wav", 0), defaultCfg)
         assertTrue(ret is SwitchAction.SwitchToMode && ret.newMode == PlaybackMode.RADIO)
     }
+
+    @Test
+    fun confirmedWaveformScoresIgnoreTheTimeOfDayThreshold() {
+        // 42% halverwege het uur: het klankpatroon eist dan 50%, een bevestigde golfvorm-treffer niet.
+        val input = DetectionTickInput(
+            nowMs = 1_000_000L, hourOfDay = 14, minuteOfHour = 30,
+            introScore = 0.42f, introName = "intro.wav", outroScore = 0f, outroName = "", spotPauses60s = 0,
+        )
+        assertEquals(SwitchAction.None, SwitchStateMachine().evaluateDetection(input, SwitchPolicyConfig()))
+        val confirmed = SwitchPolicyConfig(introThreshold = 0.35f, outroThreshold = 0.35f, scoresAreConfirmed = true)
+        val action = SwitchStateMachine().evaluateDetection(input, confirmed)
+        assertTrue(action is SwitchAction.SwitchToMode && action.newMode == PlaybackMode.COMMERCIAL)
+    }
 }

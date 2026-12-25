@@ -578,6 +578,26 @@
       <!-- SUBPAGE 4: LIVE DETECTOR & SENSITIVITY -->
       <div id="optSubDetector" class="settings-b-stack hidden">
         <section class="card">
+          <h3>Herkenningsmethode</h3>
+          <div class="method-options" role="radiogroup" aria-label="Herkenningsmethode">
+            <label class="method-option">
+              <input type="radio" name="detectionMethod" value="waveform" checked />
+              <span>
+                <strong>Geluidsgolf <em>nieuw • aanbevolen</em></strong>
+                <small>Vergelijkt de radio rechtstreeks met de jingle-opname. Herkent ook jingles waar doorheen gepraat wordt, en het geluidje vóór het eerste reclameblok. Je hoeft niets in te stellen.</small>
+              </span>
+            </label>
+            <label class="method-option">
+              <input type="radio" name="detectionMethod" value="classic" />
+              <span>
+                <strong>Klankpatroon <em>oud</em></strong>
+                <small>Vergelijkt hoe de jingle ongeveer klinkt. Minder nauwkeurig, maar de gevoeligheid is zelf in te stellen. Handig als Radio 2 een andere jingle gaat gebruiken.</small>
+              </span>
+            </label>
+          </div>
+        </section>
+
+        <section class="card">
           <div class="card-header">
             <div>
               <h3>Live Herkenningsmeter</h3>
@@ -621,7 +641,7 @@
             <canvas id="scoreChart" width="520" height="140"></canvas>
           </div>
 
-          <div class="sliders-grid">
+          <div id="classicSliders" class="sliders-grid">
             <div class="slider-item">
               <label for="introThreshold">Gevoeligheid Intro <strong id="introThresholdVal">45%</strong></label>
               <input id="introThreshold" type="range" min="20" max="90" value="45" />

@@ -40,6 +40,11 @@ flowchart LR
 ### 1. Vooruit-luisteren zonder een seconde reclame te horen
 De app luistert live mee op de NPO Radio 2 stream en houdt een korte lokale buffer aan (standaard **4 seconden**). Doordat de detector de *intro-jingle* al herkent vóórdat het vertraagde geluid jouw speaker bereikt, wordt de reclame precies vóór het eerste reclamewoord weggeknipt.
 
+Je kiest zelf hoe de app jingles herkent (*Instellingen → Herkenningsmeter*):
+
+- **Geluidsgolf (nieuw, aanbevolen):** vergelijkt de radio rechtstreeks met de jingle-opname. Herkent ook jingles waar doorheen gepraat wordt, en het geluidje dat vaak vóór het eerste reclameblok klinkt.
+- **Klankpatroon (oud):** vergelijkt hoe de jingle ongeveer klinkt, met instelbare gevoeligheid. Handig als Radio 2 een andere jingle gaat gebruiken.
+
 ### 2. Slim omgaan met nieuws & verkeer rond het hele uur
 Rond het hele uur bestaat de reclame op Radio 2 meestal uit **twee blokken**:
 1. **Blok 1** (~4 min vóór het hele uur): *intro → reclame → outro 1*
@@ -121,7 +126,8 @@ Voor de **PC-browser**, **Chromecast** of **WiFi-speaker (Spotify Connect)** maa
 
 ```text
 ├── app/                       # Python FastAPI backend + webinterface
-│   ├── detector.py            # Lokale audio-herkenning (8 kHz spectrale correlatie + spotpauzes)
+│   ├── detector.py            # Klankpatroon-herkenning (8 kHz spectrale correlatie + spotpauzes)
+│   ├── wave_detector.py       # Geluidsgolf-herkenning (kruiscorrelatie met de jingle-opname)
 │   ├── stream_manager.py      # Icecast ingest, 4s ringbuffer, state machine & WebSockets
 │   ├── sonos_controller.py    # Lokale Sonos UPnP/SoCo bediening
 │   ├── chromecast_controller.py # Native Google Cast (CASTV2) controller
