@@ -134,7 +134,12 @@ fun MusicServicePicker(uiState: RadioUiState, onSelect: (MusicService) -> Unit) 
             val selected = uiState.settings.musicService == service
             val brand = service.brand
             val subtitle = when (service) {
-                MusicService.SPOTIFY -> "Werkt op alle speakers"
+                MusicService.SPOTIFY ->
+                    if (uiState.settings.outputMode == OutputMode.PHONE_BLUETOOTH) {
+                        if (uiState.spotifyInstalled) "Via je eigen Spotify-app, zonder inloggen" else "App niet gevonden op dit toestel"
+                    } else {
+                        "Werkt op alle speakers"
+                    }
                 MusicService.YOUTUBE_MUSIC -> when {
                     uiState.ytmApps.isEmpty() -> "App niet gevonden op dit toestel"
                     else -> "Via telefoon, Bluetooth of Sonos"
@@ -179,7 +184,10 @@ fun PhonePlaylistSection(uiState: RadioUiState, engine: Radio2Engine) {
         MusicService.SPOTIFY -> cfg.phoneSpotifyPlaylistUrl.contains(AppSettings.DEFAULT_PLAYLIST_ID)
         MusicService.YOUTUBE_MUSIC -> cfg.ytmPlaylistId == AppSettings.DEFAULT_YTM_PLAYLIST_ID
     }
-    val appMissing = service == MusicService.YOUTUBE_MUSIC && uiState.ytmApps.isEmpty()
+    val appMissing = when (service) {
+        MusicService.SPOTIFY -> !uiState.spotifyInstalled
+        MusicService.YOUTUBE_MUSIC -> uiState.ytmApps.isEmpty()
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column {
@@ -199,7 +207,7 @@ fun PhonePlaylistSection(uiState: RadioUiState, engine: Radio2Engine) {
         }
 
         if (appMissing) {
-            NoticeCard("YouTube Music staat niet op dit toestel. Installeer de app en kom hier terug; hij wordt dan vanzelf herkend.")
+            NoticeCard("${service.label} staat niet op dit toestel. Installeer de app en kom hier terug; hij wordt dan vanzelf herkend.")
         }
 
         Button(

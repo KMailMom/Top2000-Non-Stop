@@ -8,11 +8,17 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.MediaMetadata
 import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -22,15 +28,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import nl.top2000.radio2skipper.MainActivity
-import nl.top2000.radio2skipper.model.NewsStage
+import nl.top2000.radio2skipper.R
 import nl.top2000.radio2skipper.model.OutputMode
 import nl.top2000.radio2skipper.model.PlaybackMode
 import nl.top2000.radio2skipper.model.RadioUiState
-import nl.top2000.radio2skipper.model.StreamStatus
 import nl.top2000.radio2skipper.net.WifiNetworkBinder
+import java.net.URL
 
 /**
  * Foreground mediaPlayback service so Radio 2 live detection and delayed streaming
@@ -43,6 +52,17 @@ class Radio2ForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var mediaSession: MediaSession? = null
     private var observeJob: Job? = null
+    private var artworkJob: Job? = null
+    private var pauseTimeoutJob: Job? = null
+    private var yieldJob: Job? = null
+    private var artworkKey: Any? = null
+    private var artwork: Bitmap? = null
+    private var closing = false
+
+    private val notificationManager by lazy { getSystemService(NotificationManager::class.java) }
+    private val fallbackArtwork: Bitmap? by lazy {
+        runCatching { BitmapFactory.decodeResource(resources, R.drawable.app_logo) }.getOrNull()
+    }
     private var remoteVolumeProvider: VolumeProvider? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -54,32 +74,38 @@ class Radio2ForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val engine = Radio2Engine.getInstance(this)
-
         when (intent?.action) {
+            ACTION_START -> play(engine)
+            ACTION_PAUSE -> engine.pauseListening()
+            ACTION_TOGGLE_MODE -> if (engine.uiState.value.isRunning) engine.toggleManualMode()
+            ACTION_NEXT -> engine.nextMusicTrack()
+            ACTION_PREVIOUS -> engine.previousMusicTrack()
             ACTION_STOP -> {
                 engine.stopListening()
-                releaseLocks()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_TOGGLE_MODE -> {
-                engine.toggleManualMode()
-                return START_STICKY
+                shutdown()
             }
         }
+        // Without an observer nothing was started: a stale button must not leave an empty service behind
+        if (observeJob == null) stopSelf()
+        // Never restart by itself: the radio would start playing after the user closed the app
+        return START_NOT_STICKY
+    }
 
+    /** Starts or resumes. Also the only place that promotes this service to the foreground. */
+    private fun play(engine: Radio2Engine) {
+        closing = false
         acquireLocks()
-        val initialNotif = buildNotification(engine.uiState.value)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, initialNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(NOTIF_ID, initialNotif)
-        }
-
         engine.startListening()
-
-        if (observeJob?.isActive == true) return START_STICKY
+        val st = engine.uiState.value
+        renderSession(engine, st)
+        val notification = buildNotification(st)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
+        engine.onYieldMediaSession = { yieldMediaSession(engine) }
+        if (observeJob?.isActive == true) return
         observeJob = serviceScope.launch {
             engine.uiState
                 .distinctUntilChangedBy {
@@ -87,99 +113,240 @@ class Radio2ForegroundService : Service() {
                         it.playbackMode,
                         it.newsStage,
                         it.isRunning,
+                        it.isPaused,
                         it.settings.outputMode,
                         it.settings.musicService,
                         it.musicAppSleepingWarning,
                         it.streamStatus,
-                        it.radioNowPlaying.title,
-                        it.musicNowPlaying.title,
+                        it.radioNowPlaying,
+                        it.musicNowPlaying,
                         it.sonosVolume,
                         it.chromecastVolume,
                         it.spotifyConnectVolume,
                     )
                 }
-                .collect { st ->
-                    if (!st.isRunning) {
-                        releaseMediaSession()
-                        releaseLocks()
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
-                    } else {
-                        syncRemoteVolumeSession(engine, st)
-                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                        nm.notify(NOTIF_ID, buildNotification(st))
-                        // Only alert when music never started; if it was paused later, the user did that.
-                        if (st.musicAppSleepingWarning && !st.musicAppPrimed) {
-                            nm.notify(ALERT_NOTIF_ID, buildSleepingAlert(st))
-                        } else {
-                            nm.cancel(ALERT_NOTIF_ID)
-                        }
-                    }
-                }
+                .collect { onState(engine, it) }
         }
+    }
 
-        return START_STICKY
+    private fun onState(engine: Radio2Engine, st: RadioUiState) {
+        if (closing) return
+        if (!st.isRunning && !st.isPaused) {
+            shutdown()
+            return
+        }
+        if (st.isPaused) {
+            releaseLocks()
+            if (pauseTimeoutJob?.isActive != true) {
+                pauseTimeoutJob = serviceScope.launch {
+                    delay(PAUSE_TIMEOUT_MS)
+                    engine.stopListening()
+                }
+            }
+        } else {
+            pauseTimeoutJob?.cancel()
+        }
+        // The music app no longer has to start, so our own player can return right away
+        if (st.isPaused || st.playbackMode == PlaybackMode.RADIO) yieldJob?.cancel()
+        loadArtwork(engine, st)
+        render(engine, st)
+        // Only alert when music never started; if it was paused later, the user did that.
+        if (st.isRunning && st.musicAppSleepingWarning && !st.musicAppPrimed) {
+            notificationManager.notify(ALERT_NOTIF_ID, buildSleepingAlert(st))
+        } else {
+            notificationManager.cancel(ALERT_NOTIF_ID)
+        }
+    }
+
+    private fun render(engine: Radio2Engine, st: RadioUiState) {
+        renderSession(engine, st)
+        notificationManager.notify(NOTIF_ID, buildNotification(st))
+    }
+
+    /** The user swiped the app away in the recent apps overview: everything has to go silent. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        closing = true
+        val speakerJob = Radio2Engine.getInstance(this).stopListening()
+        serviceScope.launch {
+            // Android may end the process as soon as the service stops, so first let the pause
+            // command reach the speaker or the music app.
+            withTimeoutOrNull(3_000L) { speakerJob?.join() }
+            delay(400L)
+            if (closing) shutdown()
+        }
+    }
+
+    private fun shutdown() {
+        closing = true
+        releaseMediaSession()
+        releaseLocks()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onDestroy() {
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(ALERT_NOTIF_ID)
+        Radio2Engine.getInstance(this).onYieldMediaSession = null
+        notificationManager.cancel(ALERT_NOTIF_ID)
         releaseMediaSession()
         releaseLocks()
         serviceScope.cancel()
         super.onDestroy()
     }
 
+    // ---------- Media session: lock screen player, headset buttons and speaker volume ----------
+
     /**
-     * Exposes a remote [VolumeProvider] via [MediaSession] whenever an external Wi-Fi speaker
-     * (Sonos, Chromecast, WiFi-speaker) is active so hardware Volume +/- buttons also work
-     * from the lock screen or while using other apps.
+     * Android sends play keys to the session of the app that played audio last. While the music app is
+     * being started that way, our own session must not exist. It returns once the music is playing.
      */
-    private fun syncRemoteVolumeSession(engine: Radio2Engine, st: RadioUiState) {
+    private fun yieldMediaSession(engine: Radio2Engine) {
+        releaseMediaSession()
+        yieldJob?.cancel()
+        yieldJob = serviceScope.launch {
+            delay(SESSION_YIELD_MS)
+            yieldJob = null
+            onState(engine, engine.uiState.value)
+        }
+    }
+
+    private fun renderSession(engine: Radio2Engine, st: RadioUiState) {
+        if (yieldJob?.isActive == true) return
+        val session = mediaSession ?: MediaSession(this, "Top2000NonStop").also {
+            it.setCallback(sessionCallback(engine))
+            it.setSessionActivity(openAppIntent())
+            it.isActive = true
+            mediaSession = it
+        }
+        syncVolume(engine, session, st)
+
+        val card = MediaCard.from(st)
+        val state = when (card.playState) {
+            MediaCard.PlayState.PLAYING -> PlaybackState.STATE_PLAYING
+            MediaCard.PlayState.BUFFERING -> PlaybackState.STATE_BUFFERING
+            MediaCard.PlayState.PAUSED -> PlaybackState.STATE_PAUSED
+        }
+        var actions = PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP or
+            if (st.isRunning) PlaybackState.ACTION_PAUSE else PlaybackState.ACTION_PLAY
+        if (card.canSkip) actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        val playback = PlaybackState.Builder()
+            .setState(state, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (st.isRunning) 1f else 0f)
+            .setActions(actions)
+        // Since Android 13 the system builds the buttons from this state instead of the notification
+        if (st.isRunning) {
+            playback.addCustomAction(ACTION_TOGGLE_MODE, card.toggleLabel, toggleIcon(card))
+        }
+        playback.addCustomAction(ACTION_STOP, "Stop", R.drawable.ic_player_stop)
+        session.setPlaybackState(playback.build())
+        session.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, card.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, card.artist)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, card.status)
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork ?: fallbackArtwork)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, -1L) // live, so no progress bar
+                .build()
+        )
+    }
+
+    private fun sessionCallback(engine: Radio2Engine) = object : MediaSession.Callback() {
+        override fun onPlay() {
+            if (!engine.isOwnMediaKey()) play(engine)
+        }
+
+        override fun onPause() {
+            if (!engine.isOwnMediaKey()) engine.pauseListening()
+        }
+
+        override fun onStop() {
+            engine.stopListening()
+        }
+
+        override fun onSkipToNext() {
+            if (!engine.isOwnMediaKey()) engine.nextMusicTrack()
+        }
+
+        override fun onSkipToPrevious() {
+            if (!engine.isOwnMediaKey()) engine.previousMusicTrack()
+        }
+
+        override fun onCustomAction(action: String, extras: Bundle?) {
+            when (action) {
+                ACTION_TOGGLE_MODE -> if (engine.uiState.value.isRunning) engine.toggleManualMode()
+                ACTION_STOP -> engine.stopListening()
+            }
+        }
+    }
+
+    /**
+     * Exposes a remote [VolumeProvider] whenever an external Wi-Fi speaker (Sonos, Chromecast,
+     * WiFi-speaker) is active so hardware Volume +/- buttons also work from the lock screen.
+     */
+    private fun syncVolume(engine: Radio2Engine, session: MediaSession, st: RadioUiState) {
         if (st.settings.outputMode == OutputMode.PHONE_BLUETOOTH) {
-            releaseMediaSession()
+            if (remoteVolumeProvider != null) {
+                session.setPlaybackToLocal(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                remoteVolumeProvider = null
+            }
             return
         }
         val currentVol = engine.getActiveSpeakerVolumePercent()
-        if (mediaSession == null) {
-            val provider = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, 100, currentVol) {
-                override fun onAdjustVolume(direction: Int) {
-                    val delta = when {
-                        direction > 0 -> 5
-                        direction < 0 -> -5
-                        else -> 0
-                    }
-                    if (delta != 0) {
-                        engine.adjustActiveSpeakerVolume(delta)
-                        currentVolume = engine.getActiveSpeakerVolumePercent()
-                    }
+        val existing = remoteVolumeProvider
+        if (existing != null) {
+            if (existing.currentVolume != currentVol) existing.currentVolume = currentVol
+            return
+        }
+        val provider = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, 100, currentVol) {
+            override fun onAdjustVolume(direction: Int) {
+                val delta = when {
+                    direction > 0 -> 5
+                    direction < 0 -> -5
+                    else -> 0
                 }
+                if (delta != 0) {
+                    engine.adjustActiveSpeakerVolume(delta)
+                    currentVolume = engine.getActiveSpeakerVolumePercent()
+                }
+            }
 
-                override fun onSetVolumeTo(volume: Int) {
-                    val clamped = volume.coerceIn(0, 100)
-                    if (engine.setActiveSpeakerVolume(clamped)) {
-                        currentVolume = clamped
-                    }
+            override fun onSetVolumeTo(volume: Int) {
+                val clamped = volume.coerceIn(0, 100)
+                if (engine.setActiveSpeakerVolume(clamped)) {
+                    currentVolume = clamped
                 }
             }
-            val session = MediaSession(this, "Top2000NonStopSpeakerSession").apply {
-                setPlaybackToRemote(provider)
-                setPlaybackState(
-                    PlaybackState.Builder()
-                        .setState(PlaybackState.STATE_PLAYING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1.0f)
-                        .setActions(PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP)
-                        .build()
-                )
-                setCallback(object : MediaSession.Callback() {
-                    override fun onStop() {
-                        engine.stopListening()
+        }
+        session.setPlaybackToRemote(provider)
+        remoteVolumeProvider = provider
+    }
+
+    /** Loads the cover of the current track once; the app logo is shown until it arrives. */
+    private fun loadArtwork(engine: Radio2Engine, st: RadioUiState) {
+        val track = if (st.playbackMode == PlaybackMode.RADIO) st.radioNowPlaying else st.musicNowPlaying
+        val key: Any? = track.artworkBitmap ?: track.artworkUrl.takeIf { it.startsWith("http") }
+        if (key == artworkKey) return
+        artworkKey = key
+        artworkJob?.cancel()
+        artwork = track.artworkBitmap
+        if (key !is String) return
+        artworkJob = serviceScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = URL(key).openConnection().apply {
+                        connectTimeout = 5_000
+                        readTimeout = 5_000
                     }
-                })
-                isActive = true
+                    conn.getInputStream().use { BitmapFactory.decodeStream(it) }
+                }.getOrNull()
             }
-            remoteVolumeProvider = provider
-            mediaSession = session
-        } else {
-            runCatching { remoteVolumeProvider?.currentVolume = currentVol }
+            if (loaded == null || artworkKey != key) return@launch
+            artwork = loaded
+            if (!closing) render(engine, engine.uiState.value)
         }
     }
 
@@ -268,63 +435,66 @@ class Radio2ForegroundService : Service() {
             .build()
     }
 
+    private fun openAppIntent(): PendingIntent = PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun toggleIcon(card: MediaCard): Int =
+        if (card.togglesToMusic) R.drawable.ic_player_music else R.drawable.ic_player_radio
+
+    private fun serviceIntent(action: String): PendingIntent = PendingIntent.getService(
+        this,
+        0,
+        Intent(this, Radio2ForegroundService::class.java).setAction(action),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
     private fun buildNotification(st: RadioUiState): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val toggleIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, Radio2ForegroundService::class.java).setAction(ACTION_TOGGLE_MODE),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val stopIntent = PendingIntent.getService(
-            this,
-            2,
-            Intent(this, Radio2ForegroundService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-
+        val card = MediaCard.from(st)
         val targetName = when (st.settings.outputMode) {
-            OutputMode.SONOS -> "Sonos (${st.settings.sonosSpeakerName.ifBlank { "Wi-Fi" }})"
+            OutputMode.SONOS -> st.settings.sonosSpeakerName.ifBlank { "Sonos" }
             OutputMode.DLNA_SPOTIFY_CONNECT -> st.settings.dlnaDeviceName.ifBlank { "WiFi-speaker" }
-            OutputMode.CHROMECAST -> "Chromecast (${st.settings.chromecastName.ifBlank { "Wi-Fi" }})"
-            OutputMode.PHONE_BLUETOOTH -> "Telefoon / Bluetooth"
+            OutputMode.CHROMECAST -> st.settings.chromecastName.ifBlank { "Chromecast" }
+            OutputMode.PHONE_BLUETOOTH -> null
         }
-
-        val musicLabel = st.settings.musicService.label
-        val statusTitle = when (st.playbackMode) {
-            PlaybackMode.RADIO -> "NPO Radio 2 Live • $targetName"
-            PlaybackMode.MANUAL_MUSIC -> "$musicLabel • $targetName"
-            PlaybackMode.COMMERCIAL -> when (st.newsStage) {
-                NewsStage.NEWS_TRAFFIC -> "Nieuws & verkeer overslaan • $targetName"
-                NewsStage.SECOND_BLOCK -> "Reclameblok 2 overslaan • $targetName"
-                NewsStage.NONE -> "Reclame overslaan • $targetName"
-            }
-        }
-
-        val toggleLabel = if (st.playbackMode == PlaybackMode.RADIO) "Naar $musicLabel" else "Naar Radio 2"
-
-        val track = if (st.playbackMode == PlaybackMode.RADIO) st.radioNowPlaying else st.musicNowPlaying
-        val statusText = when {
-            st.streamStatus == StreamStatus.RECONNECTING -> "Verbinding met Radio 2 herstellen..."
-            track.title.isNotBlank() -> listOf(track.artist, track.title).filter { it.isNotBlank() }.joinToString(" – ")
-            else -> "Reclame-herkenning actief"
-        }
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(statusTitle)
-            .setContentText(statusText)
+        val builder = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle(card.title)
+            .setContentText(card.artist)
+            .setSubText(listOfNotNull(card.status, targetName).joinToString(" • "))
+            .setSmallIcon(R.drawable.ic_player_radio)
+            .setLargeIcon(artwork ?: fallbackArtwork)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setOngoing(true)
-            .setContentIntent(openIntent)
-            .addAction(0, toggleLabel, toggleIntent)
-            .addAction(0, "Stop", stopIntent)
-            .build()
+            .setShowWhen(false)
+            .setOngoing(st.isRunning)
+            .setContentIntent(openAppIntent())
+            .setDeleteIntent(serviceIntent(ACTION_STOP))
+
+        var count = 0
+        fun action(icon: Int, label: String, action: String): Int {
+            builder.addAction(Notification.Action.Builder(Icon.createWithResource(this, icon), label, serviceIntent(action)).build())
+            return count++
+        }
+
+        // Compact view (and the lock screen up to Android 12): play/pause and the source switch
+        val compact = mutableListOf<Int>()
+        if (card.canSkip) action(R.drawable.ic_player_previous, "Vorige", ACTION_PREVIOUS)
+        compact += if (st.isRunning) {
+            action(R.drawable.ic_player_pause, "Pauzeer", ACTION_PAUSE)
+        } else {
+            action(R.drawable.ic_player_play, "Speel af", ACTION_START)
+        }
+        if (card.canSkip) compact += action(R.drawable.ic_player_next, "Volgende", ACTION_NEXT)
+        if (st.isRunning) compact += action(toggleIcon(card), card.toggleLabel, ACTION_TOGGLE_MODE)
+        action(R.drawable.ic_player_stop, "Stop", ACTION_STOP)
+
+        val style = Notification.MediaStyle().setShowActionsInCompactView(*compact.toIntArray())
+        mediaSession?.let { style.setMediaSession(it.sessionToken) }
+        return builder.setStyle(style).build()
     }
 
     companion object {
@@ -332,8 +502,15 @@ class Radio2ForegroundService : Service() {
         private const val ALERT_CHANNEL_ID = "radio2_skipper_alert"
         private const val NOTIF_ID = 2000
         private const val ALERT_NOTIF_ID = 2001
+
+        /** After this long the paused player disappears, so the service does not linger all day. */
+        private const val PAUSE_TIMEOUT_MS = 10 * 60_000L
+        private const val SESSION_YIELD_MS = 2_500L
         const val ACTION_START = "nl.top2000.radio2skipper.START"
         const val ACTION_STOP = "nl.top2000.radio2skipper.STOP"
+        const val ACTION_PAUSE = "nl.top2000.radio2skipper.PAUSE"
+        const val ACTION_NEXT = "nl.top2000.radio2skipper.NEXT"
+        const val ACTION_PREVIOUS = "nl.top2000.radio2skipper.PREVIOUS"
         const val ACTION_TOGGLE_MODE = "nl.top2000.radio2skipper.TOGGLE_MODE"
 
         fun start(context: Context) {
@@ -341,9 +518,8 @@ class Radio2ForegroundService : Service() {
             ContextCompat.startForegroundService(context, intent)
         }
 
-        fun stop(context: Context) {
-            val intent = Intent(context, Radio2ForegroundService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+        fun pause(context: Context) {
+            context.startService(Intent(context, Radio2ForegroundService::class.java).setAction(ACTION_PAUSE))
         }
     }
 }

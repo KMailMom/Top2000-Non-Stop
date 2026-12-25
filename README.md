@@ -64,6 +64,7 @@ Mocht een *outro-jingle* door een uitzondering gemist worden (bijvoorbeeld doord
   - **Chromecast (Google Cast):** speelt Radio 2 rechtstreeks over Wi-Fi op Google Nest Audio/Mini, Nest Hub, Chromecast en Google TV, en schakelt tijdens reclame via Spotify Connect over.
   - **WiFi-speaker (DLNA / Spotify Connect):** werkt met o.a. WiiM, HEOS, Bluesound en andere netwerkspeakers.
   - **Telefoon / Bluetooth / PC-browser:** werkt direct op oortjes, auto, Bluetooth-box of computer, inclusief 1-tik Spotify klaarzetten en slimme achtergrondcontrole.
+- **Mini-player in meldingen en op je vergrendelscherm (Android):** pauzeer, hervat of wissel met 1 tik tussen Radio 2 en je muziek-app, bijvoorbeeld als een reclameblok niet vanzelf wordt herkend. Veeg je de app weg uit het multitask-overzicht, dan stopt al het geluid.
 - **Vorige & Volgende nummer + nummer hervatten:** tijdens Spotify kun je nummers skippen en bij het volgende reclameblok op precies dezelfde seconde verdergaan.
 
 ---
@@ -104,7 +105,10 @@ Download de nieuwste `.apk` (`Top2000-Non-Stop-v*.apk`) via de [Releases-pagina]
 
 De app herkent het officiële YouTube Music, Morphe en ReVanced vanzelf. Staan er meerdere versies op je telefoon, dan kies je zelf welke je gebruikt.
 
-### 4. Spotify koppelen (eigen gratis Client ID)
+### 4. Spotify gebruiken op je telefoon (Android)
+Bij **Telefoon / Bluetooth** hoef je **niet in te loggen**. De app bedient de Spotify-app op je telefoon, net als bij YouTube Music: geef **toegang tot meldingen**, tik op **Zet klaar**, zet shuffle aan en ga terug.
+
+### 5. Spotify koppelen voor PC, Chromecast en WiFi-speakers (eigen gratis Client ID)
 Voor de **PC-browser**, **Chromecast** of **WiFi-speaker (Spotify Connect)** maak je in ~1 minuut een eigen gratis app aan op [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard):
 - Redirect URI voor PC-web: `http://127.0.0.1:8000/callback`
 - Redirect URI voor Android: `top2000nonstop://callback`

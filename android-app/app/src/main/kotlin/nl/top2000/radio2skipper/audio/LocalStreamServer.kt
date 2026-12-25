@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LocalStreamServer(
     private val buffer: DelayedMp3Buffer,
     private val getDelaySeconds: () -> Float,
+    /** Extra audio a new listener gets at once; the argument tells whether it is this phone itself. */
+    private val getPrerollMs: (isLocalPlayer: Boolean) -> Long,
     val port: Int = DEFAULT_PORT,
 ) {
     private val running = AtomicBoolean(false)
@@ -31,7 +33,7 @@ class LocalStreamServer(
             ss.reuseAddress = true
             serverSocket = ss
             acceptThread = Thread({
-                while (running.get()) {
+                while (running.get() && !ss.isClosed) {
                     try {
                         val client = ss.accept()
                         clientPool.execute { handleClient(client) }
@@ -106,6 +108,7 @@ class LocalStreamServer(
                 s.soTimeout = 0
                 buffer.streamDelayed(
                     getDelaySeconds = getDelaySeconds,
+                    prerollMs = getPrerollMs(s.inetAddress.isLoopbackAddress),
                     isRunning = { running.get() && !s.isClosed },
                     onBytes = { chunk ->
                         out.write(chunk)

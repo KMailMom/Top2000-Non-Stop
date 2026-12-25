@@ -45,11 +45,15 @@ object MusicApps {
             }
     }
 
+    fun isSpotifyInstalled(context: Context): Boolean = findSpotifyPackage(context) != null
+
+    private fun findSpotifyPackage(context: Context): String? = SPOTIFY_PACKAGES.firstOrNull {
+        runCatching { context.packageManager.getLaunchIntentForPackage(it) != null }.getOrDefault(false)
+    }
+
     /** Package to control for the active service, or null when no matching app is installed. */
     fun resolvePackage(context: Context, settings: AppSettings): String? = when (settings.musicService) {
-        MusicService.SPOTIFY -> SPOTIFY_PACKAGES.firstOrNull {
-            runCatching { context.packageManager.getLaunchIntentForPackage(it) != null }.getOrDefault(false)
-        }
+        MusicService.SPOTIFY -> findSpotifyPackage(context)
         MusicService.YOUTUBE_MUSIC -> {
             val installed = findYouTubeMusicApps(context).map { it.packageName }
             settings.ytmPackage.takeIf { it in installed } ?: installed.firstOrNull()
